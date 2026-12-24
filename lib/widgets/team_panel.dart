@@ -20,9 +20,7 @@ class TeamPanel extends StatelessWidget {
           singleTap: game.singleTapEnabled,
           onAction: () {
             if (game.noShowPenaltyGoalsActive) return;
-            team.addScore(1);
-            game.stopAll(true);
-            game.notifyModulesScore();
+            game.scoreGoal(team);
           },
           onLongPress: () => showDarkSheet(context,
               heightFactor: 0.85,
@@ -67,10 +65,7 @@ class _TeamSettingsWidgetState extends State<TeamSettingsWidget> {
     super.dispose();
   }
 
-  void _score(int delta) {
-    widget.team.addScore(delta);
-    widget.game.notifyModulesScore();
-  }
+  void _score(int delta) => widget.game.correctScore(widget.team, delta);
 
   @override
   Widget build(BuildContext context) {

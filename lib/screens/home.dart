@@ -50,8 +50,8 @@ class _HomeState extends State<Home> {
     await Navigator.push(
         context, MaterialPageRoute(builder: (_) => SettingsScreen(game: game)));
     // Apply changed durations/player count to a fresh match; otherwise just
-    // re-publish the current state.
-    game.inGame ? game.broadcastFullState() : game.gameInit();
+    // re-publish the current score.
+    game.inGame ? game.broadcastScore() : game.gameInit();
   }
 
   /// Long-press on the clock (#21): editable only while stopped inside a half.
@@ -169,12 +169,20 @@ class _HomeState extends State<Home> {
               style: const TextStyle(fontSize: 36)),
         ),
         Text(game.gameStageString),
-        ScrollingStatusText(
-          text: service.statusMessage,
-          style: TextStyle(
-              fontSize: 12,
-              color:
-                  service.hasConflict ? Colors.orangeAccent : Colors.white70),
+        ListenableBuilder(
+          listenable: game.liveEvents,
+          builder: (_, __) {
+            final live = game.liveEvents;
+            // One line: a second one would not fit above the timer button.
+            return ScrollingStatusText(
+              text: [live.status, service.statusMessage].nonNulls.join(' · '),
+              style: TextStyle(
+                  fontSize: 12,
+                  color: service.hasConflict || live.needsAttention
+                      ? Colors.orangeAccent
+                      : Colors.white70),
+            );
+          },
         ),
         SizedBox(
           width: double.infinity,

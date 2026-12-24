@@ -10,6 +10,12 @@
 > (WS2812B scoreboard + RS485 forwarder) lives in a **separate FW repo** written by
 > the owner. The "CONFIRMED ARCHITECTURE" box below is the design that shipped; the
 > proposal sections beneath it are historical.
+>
+> **MQTT was removed from the app later.** The bridge did not change and does not
+> need it. "MQTT-over-BLE" below only names the `topic + 0x00 + value` frame
+> format. References to `MqttService`, `lib/services/mqtt.dart` and the MQTT
+> settings are historical. Over the internet the app now sends live events to the
+> scoreboard, see `08_LIVE_EVENTS.md`.
 
 
 
@@ -38,16 +44,15 @@
 > The RPi/MQTT uplink is an **optional bonus layer**. The scoreboard never depends
 > on it.
 >
-> ### Why BLE bridge in addition to MQTT
-> MQTT (existing) is the path when the phone has good internet. For harsh-
-> environment fields with poor connectivity, the BLE bridge is the reliable local
-> path: phone → BLE → bridge → RS485 → RPi → MQTT. Both interfaces coexist; the
-> phone publishes the same data to both.
+> ### Why a BLE bridge in addition to the internet path
+> Live events need internet on the phone and a match opened from a scoreboard
+> link. The BLE bridge is the local path for fields with poor connectivity and
+> needs neither: phone → BLE → bridge, with the optional RS485 → RPi uplink.
 >
 > ### Protocol: "MQTT-over-BLE" (topic/value strings), NOT binary typed messages
-> Each BLE message is the **same `(topic, value)` pair the MQTT service already
-> builds**, framed as bytes: `topic + 0x00 + value` (UTF-8). Examples mirror the
-> existing MQTT topics (see `lib/services/mqtt.dart` `publishCMMessage` calls):
+> Each BLE message is a **`(topic, value)` pair**, framed as bytes:
+> `topic + 0x00 + value` (UTF-8). Topic names are in `BridgeTopics`
+> (`lib/models/bridge_message.dart`). Examples:
 > ```
 > team1_score \x00 3
 > team2_score \x00 1
@@ -98,8 +103,7 @@
 >   entry AND QR scan (reuse `BarcodeScannerSimple` from module screens).
 >   Write-with-response for delivery. Scoreboard parses score/color locally.
 > - **Iteration 2 (later):** timer sync protocol, game stage, team names, field
->   number, events (goal/damage/penalty), and the full MQTT-topic mirror so the
->   RPi uplink carries everything the MQTT path does.
+>   number, and events (goal/damage/penalty).
 >
 > ---
 
@@ -405,7 +409,7 @@ Bridge firmware should respond with NACK (error code 0x01 = VERSION_NOT_SUPPORTE
 
 ### Regression tests
 - After adding bridge: run 10-robot START/STOP latency test — should be unchanged
-- After adding bridge settings: verify existing MQTT and match-data settings still save/load correctly
+- After adding bridge settings: verify existing match-data settings still save/load correctly
 
 ---
 
@@ -431,4 +435,4 @@ Bridge firmware should respond with NACK (error code 0x01 = VERSION_NOT_SUPPORTE
 - [ ] With 10 robot modules connected, bridge can still connect (or failure is reported clearly)
 - [ ] Disconnecting bridge does not affect robot module connections
 - [ ] All existing `flutter analyze` checks pass
-- [ ] No regression in existing MQTT or match-data settings
+- [ ] No regression in existing match-data settings

@@ -1,0 +1,479 @@
+// Live events from match actions to the batches handed to the sender (#114).
+import 'dart:convert';
+
+import 'package:cryptography/cryptography.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:rcj_scoreboard/models/game.dart';
+import 'package:rcj_scoreboard/models/live_event.dart';
+import 'package:rcj_scoreboard/models/module.dart';
+import 'package:rcj_scoreboard/models/scoreboard_result.dart';
+import 'package:rcj_scoreboard/services/device_identity.dart';
+import 'package:rcj_scoreboard/services/live_event_service.dart';
+import 'package:rcj_scoreboard/services/live_sender.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _Identity implements DeviceIdentity {
+  bool available = true;
+  bool _loaded = false;
+
+  @override
+  String? get publicKey => _loaded ? 'key' : null;
+
+  @override
+  Future<bool> load() async => _loaded = _loaded || available;
+
+  @override
+  Future<String> sign(String payload) async => 'sig';
+}
+
+class _Sender implements LiveSender {
+  @override
+  final ValueNotifier<DateTime?> lastAckAt = ValueNotifier(null);
+
+  @override
+  void wake() {}
+
+  @override
+  void dispose() => lastAckAt.dispose();
+}
+
+typedef _Json = Map<String, dynamic>;
+
+_Json _payload(LiveEvent event) => jsonDecode(event.payload!) as _Json;
+
+LiveEventService _service([_Identity? identity]) => LiveEventService(
+    identity: identity ?? _Identity(), createSender: (_) => _Sender());
+
+/// Signed events of the next batch; accepts them unless [answer] is false.
+List<_Json> _take(LiveEventService service, {bool answer = true}) {
+  final batch = service.nextBatch();
+  if (batch == null) return [];
+  if (answer) {
+    service.applyResults(batch.runId, [
+      for (final e in batch.events)
+        LiveEventResult(id: e.id, status: 'accepted')
+    ]);
+  }
+  return batch.events.map(_payload).toList();
+}
+
+List<String> _types(List<_Json> events) =>
+    [for (final e in events) e['type'] as String];
+
+final _baseUri = Uri.parse('https://scores.example');
+
+Map<String, dynamic> _config({int? liveEvents = 1}) => {
+      'match_code': 'M1',
+      'home_team': 'Home',
+      'away_team': 'Away',
+      'home_is_left': true,
+      'venue': 'Field 1',
+      'scheduled_start': null,
+      'duration_seconds': 600,
+      'timezone': 'Europe/Prague',
+      'version': 1,
+      'status': 'SCHEDULED',
+      if (liveEvents != null) 'live_events': liveEvents,
+    };
+
+Future<Game> _game(WidgetTester tester,
+    {int? liveEvents = 1, bool disposeLater = true}) async {
+  final game = Game(liveEvents: _service());
+  if (disposeLater) addTearDown(game.dispose);
+  await _settle(tester);
+  game.scoreboardResultService.debugApplyMatchConfig(
+      ScoreboardMatchConfig.fromJson(_config(liveEvents: liveEvents)),
+      token: 'token',
+      baseUri: _baseUri);
+  await _settle(tester);
+  return game;
+}
+
+Future<void> _settle(WidgetTester tester) async {
+  for (var i = 0; i < 20; i++) {
+    await tester.pump();
+  }
+}
+
+void _record(LiveEventService service, String type,
+        {String match = 'M1', String token = 'token', int gameMs = 0}) =>
+    service.record(
+      matchCode: match,
+      baseUrl: '$_baseUri',
+      token: token,
+      type: type,
+      at: DateTime.now(),
+      state: LiveState(
+          stage: 'first_half',
+          gameMs: gameMs,
+          remainingMs: 600000 - gameMs,
+          running: true,
+          home: 0,
+          away: 0),
+      data: type.startsWith('goal') ? const {'side': 'home'} : const {},
+    );
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() => SharedPreferences.setMockInitialValues(
+      {'notif_permission_requested': true}));
+
+  group('LiveEventService', () {
+    test('keeps events across a restart and sends older runs first', () async {
+      final prefs = await SharedPreferences.getInstance();
+      final before = _service()..attach(prefs);
+      _record(before, 'clock_start');
+      _record(before, 'clock_stop');
+      before.endRun();
+      _record(before, 'clock_start', match: 'M2');
+      await pumpEventQueue();
+
+      final after = _service()..attach(prefs);
+      await pumpEventQueue();
+      final first = _take(after);
+      final second = _take(after);
+      expect([for (final e in first) (e['match_code'], e['seq'])],
+          [('M1', 1), ('M1', 2)]);
+      expect(
+          [for (final e in second) (e['match_code'], e['seq'])], [('M2', 1)]);
+      expect(after.nextBatch(), isNull);
+    });
+
+    test('a resumed run continues its numbering', () async {
+      final prefs = await SharedPreferences.getInstance();
+      final before = _service()..attach(prefs);
+      _record(before, 'clock_start');
+      await pumpEventQueue();
+      _take(before);
+      await pumpEventQueue();
+
+      final after = _service()..attach(prefs);
+      expect(after.resumeRun(before.currentRunId), isTrue);
+      _record(after, 'clock_stop');
+      await pumpEventQueue();
+      final event = _take(after).single;
+      expect(event['seq'], 2);
+      expect(event['run'], before.currentRunId);
+    });
+
+    test(
+        'events recorded before the stored ones are loaded go out last, '
+        'also after another restart', () async {
+      final prefs = await SharedPreferences.getInstance();
+      final before = _service()..attach(prefs);
+      _record(before, 'clock_start');
+      await pumpEventQueue();
+
+      final after = _service();
+      _record(after, 'clock_start', match: 'M2');
+      after.attach(prefs);
+      await pumpEventQueue();
+
+      final last = _service()..attach(prefs);
+      await pumpEventQueue();
+      expect([
+        for (final e in [..._take(last), ..._take(last)]) e['match_code']
+      ], [
+        'M1',
+        'M2'
+      ]);
+    });
+
+    test('without a key pair events wait unsigned, then go out in order',
+        () async {
+      final identity = _Identity()..available = false;
+      final service = _service(identity)
+        ..attach(await SharedPreferences.getInstance());
+      _record(service, 'clock_start');
+      _record(service, 'clock_stop');
+      await pumpEventQueue();
+      expect(service.nextBatch(), isNull);
+
+      identity.available = true;
+      service.retry();
+      await pumpEventQueue();
+      expect(_types(_take(service)), ['clock_start', 'clock_stop']);
+    });
+
+    test('unanswered events are sent again unchanged, rejected ones are not',
+        () async {
+      final service = _service()..attach(await SharedPreferences.getInstance());
+      _record(service, 'clock_start');
+      _record(service, 'clock_stop');
+      await pumpEventQueue();
+      final batch = service.nextBatch()!;
+      service.applyResults(batch.runId, [
+        LiveEventResult(
+            id: batch.events.first.id, status: 'rejected', reason: 'bad_event')
+      ]);
+      final again = service.nextBatch()!.events.single;
+      expect(again.payload, batch.events.last.payload);
+      expect(service.rejectedCount, 1);
+      expect(service.needsAttention, isTrue);
+    });
+
+    test('a stopped run holds nothing else up and restarts with a new link',
+        () async {
+      final service = _service()..attach(await SharedPreferences.getInstance());
+      _record(service, 'clock_start');
+      service.endRun();
+      _record(service, 'clock_start', match: 'M2');
+      await pumpEventQueue();
+      service.stopRun(service.nextBatch()!.runId, LiveStopReason.unauthorized);
+      expect(_take(service).single['match_code'], 'M2');
+
+      service.adoptToken('M1', '$_baseUri', 'new');
+      final batch = service.nextBatch()!;
+      expect(batch.token, 'new');
+      expect(_payload(batch.events.single)['match_code'], 'M1');
+    });
+
+    test('goal_removed names the latest goal still standing', () async {
+      final service = _service()..attach(await SharedPreferences.getInstance());
+      for (final type in [
+        'goal', 'goal', 'goal_removed', 'goal_removed', 'goal_removed', //
+      ]) {
+        _record(service, type);
+      }
+      await pumpEventQueue();
+      final events = _take(service);
+      expect([for (final e in events.skip(2)) (e['data'] as Map)['goal_id']],
+          [events[1]['id'], events[0]['id'], null]);
+    });
+  });
+
+  test('DeviceIdentity keeps its key and signs so that others can check',
+      () async {
+    FlutterSecureStorage.setMockInitialValues({});
+    final identity = DeviceIdentity();
+    expect(await identity.load(), isTrue);
+    final again = DeviceIdentity();
+    await again.load();
+    expect(again.publicKey, identity.publicKey);
+
+    List<int> bytes(String s) => base64Url.decode(base64Url.normalize(s));
+    const payload = '{"team":"Žlutí"}';
+    expect(
+        await Ed25519().verify(utf8.encode(payload),
+            signature: Signature(bytes(await again.sign(payload)),
+                publicKey: SimplePublicKey(bytes(identity.publicKey!),
+                    type: KeyPairType.ed25519))),
+        isTrue);
+  });
+
+  group('Game', () {
+    testWidgets('START, goal, STOP, removed goal', (tester) async {
+      final game = await _game(tester);
+      game.toggleTimer();
+      await tester.pump(const Duration(seconds: 3));
+      game.scoreGoal(game.teams.first);
+      game.toggleTimer();
+      game.correctScore(game.teams.first, -1);
+      game.correctScore(game.teams.first, -1); // already 0: no event
+      await _settle(tester);
+
+      final events = _take(game.liveEvents);
+      expect(_types(events),
+          ['clock_start', 'goal', 'clock_stop', 'goal_removed']);
+      expect(events[1], containsPair('game_ms', 3000));
+      expect(events[1], containsPair('home', 1));
+      expect(events[1]['data'], {'side': 'home', 'automatic': false});
+      expect(events[1]['running'], isTrue);
+      expect(events[2]['running'], isFalse);
+      expect(events[3]['home'], 0);
+      await tester.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets('goals follow the team when the sides are switched',
+        (tester) async {
+      final game = await _game(tester);
+      final home = game.teams.first;
+      game.toggleTeamOrder();
+      game.scoreGoal(home);
+      await _settle(tester);
+      expect(
+          _take(game.liveEvents).single['data'], containsPair('side', 'home'));
+      await tester.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets('sends nothing when the scoreboard does not offer it',
+        (tester) async {
+      final game = await _game(tester, liveEvents: null);
+      game.toggleTimer();
+      game.toggleTimer();
+      await _settle(tester);
+      expect(game.liveEvents.nextBatch(), isNull);
+      expect(game.liveEvents.waitingCount, 0);
+      await tester.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets('penalty: robot out once, back in when its time is over',
+        (tester) async {
+      final game = await _game(tester);
+      game.toggleTimer();
+      game.teams[1].modules[1].penalty(5);
+      await tester.pump(const Duration(seconds: 7));
+      game.toggleTimer();
+      await _settle(tester);
+
+      final events = _take(game.liveEvents);
+      expect(_types(events),
+          ['clock_start', 'robot_out', 'robot_in', 'clock_stop']);
+      expect(events[1]['data'], {'side': 'away', 'robot': 2});
+      expect(events[2]['data'], {'side': 'away', 'robot': 2});
+      await tester.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets('a goal that clears a penalty comes before robot_in',
+        (tester) async {
+      final game = await _game(tester);
+      game.toggleTimer();
+      game.teams[0].modules[0].penalty(60);
+      game.scoreGoal(game.teams.first);
+      game.toggleTimer();
+      await _settle(tester);
+      expect(_types(_take(game.liveEvents)),
+          ['clock_start', 'robot_out', 'goal', 'robot_in', 'clock_stop']);
+      await tester.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets('time spent in the background keeps the real times',
+        (tester) async {
+      final game = await _game(tester, disposeLater: false);
+      game.setRemainingTime(1);
+      game.halfTimeDuration = 1;
+      game.toggleTimer();
+      // Real time passes while the test's timers stand still, as when the
+      // phone suspends the app.
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 3200)));
+      game.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      await _settle(tester);
+
+      final events = _take(game.liveEvents);
+      expect(_types(events),
+          ['clock_set', 'clock_start', 'stage_change', 'stage_change']);
+      expect(
+          events[0]['data'], {'from_game_ms': 0, 'from_remaining_ms': 600000});
+      final at = [for (final e in events) DateTime.parse(e['at'] as String)];
+      // The clock's own start is a moment before the event about it.
+      Duration sinceStart(int i) => at[i].difference(at[1]);
+      expect(sinceStart(2).inMilliseconds, closeTo(1000, 100));
+      expect(sinceStart(3).inMilliseconds, closeTo(2000, 100));
+      expect((events[2]['stage'], events[2]['running']), ('half_time', true));
+      expect(
+          (events[3]['stage'], events[3]['running']), ('second_half', false));
+      game.dispose();
+      await tester.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets('ending early keeps the play time and stops the heartbeats',
+        (tester) async {
+      final game = await _game(tester);
+      game.toggleTimer();
+      game.teams[0].modules[0].penalty(60);
+      await tester.pump(const Duration(seconds: 4));
+      game.endMatchEarly();
+      await _settle(tester);
+
+      expect(game.liveEvents.nextBatch()!.clock!.gameMs, 4000);
+      final events = _take(game.liveEvents);
+      expect(_types(events), ['clock_start', 'robot_out', 'match_end']);
+      expect(events.last['data'], {'reason': 'ended_early'});
+      expect(events.last, containsPair('game_ms', 4000));
+      expect(events.last, containsPair('stage', 'full_time'));
+      expect(game.liveEvents.nextBatch(), isNull);
+      await tester.pump(const Duration(seconds: 5));
+    });
+
+    testWidgets('REPEAT begins a new run', (tester) async {
+      final game = await _game(tester);
+      game.toggleTimer();
+      game.endMatchEarly();
+      await _settle(tester);
+      final first = _take(game.liveEvents);
+      game.toggleTimer(); // REPEAT
+      game.toggleTimer(); // START
+      game.toggleTimer();
+      await _settle(tester);
+      final second = _take(game.liveEvents);
+      expect(second.first['run'], isNot(first.first['run']));
+      expect(second.first['seq'], 1);
+      await tester.pump(const Duration(seconds: 5));
+    });
+
+    testWidgets('no-show goals are automatic', (tester) async {
+      final game = await _game(tester);
+      game.startNoShowPenaltyGoals(game.teams[1]);
+      await tester.pump(const Duration(seconds: 30));
+      game.stopNoShowPenaltyGoals();
+      await _settle(tester);
+      final events = _take(game.liveEvents);
+      expect(_types(events), ['clock_start', 'goal', 'clock_stop']);
+      expect(events[1]['data'], {'side': 'away', 'automatic': true});
+    });
+
+    testWidgets(
+        'Resume after the app was closed: same run, clock_stop, no '
+        'second robot_out', (tester) async {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('scoreboard_match_config', jsonEncode(_config()));
+      await prefs.setString('scoreboard_token', 'token');
+      await prefs.setString('scoreboard_base_url', '$_baseUri');
+      final closed = Game(liveEvents: _service());
+      await _settle(tester);
+      closed.toggleTimer();
+      closed.teams[0].modules[0].penalty(60);
+      await tester.pump(const Duration(seconds: 6));
+      closed.persistence.flushNow();
+      await _settle(tester);
+      final before = _take(closed.liveEvents, answer: false);
+      closed.dispose();
+      await tester.pump(const Duration(seconds: 1));
+
+      final game = Game(liveEvents: _service());
+      addTearDown(game.dispose);
+      await _settle(tester);
+      game.resumePendingMatch();
+      await _settle(tester);
+      final events = _take(game.liveEvents);
+      expect(_types(events), ['clock_start', 'robot_out', 'clock_stop']);
+      expect({for (final e in events) e['run']}, {before.first['run']});
+      expect([for (final e in events) e['seq']], [1, 2, 3]);
+      expect(events.last['running'], isFalse);
+      expect(events.last['game_ms'], greaterThanOrEqualTo(1000));
+      await tester.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets('robots get their commands before the event is recorded',
+        (tester) async {
+      final game = await _game(tester);
+      final module = game.teams[0].modules[0];
+      final states = <ModuleState>[];
+      game.liveEvents.addListener(() => states.add(module.state));
+      game.toggleTimer();
+      expect(states, [ModuleState.play]);
+      states.clear();
+      game.scoreGoal(game.teams.first);
+      expect(states, [ModuleState.stop]);
+      game.toggleTimer();
+      await tester.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets('keeps the screen on unless the referee chose otherwise',
+        (tester) async {
+      final game = await _game(tester);
+      expect(game.wakelockService.enabled, isFalse);
+      game.toggleTimer();
+      expect(game.wakelockService.enabled, isTrue);
+      game.wakelockService.enabled = false;
+      game.toggleTimer();
+      game.toggleTimer();
+      expect(game.wakelockService.enabled, isFalse);
+      game.toggleTimer();
+      await tester.pump(const Duration(seconds: 1));
+    });
+  });
+}

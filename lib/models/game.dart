@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/widgets.dart';
 import 'package:rcj_scoreboard/models/bridge_message.dart';
 import 'package:rcj_scoreboard/models/ios_mac_pairing.dart';
+import 'package:rcj_scoreboard/models/live_event.dart';
 import 'package:rcj_scoreboard/models/match_persistence.dart';
 import 'package:rcj_scoreboard/models/module.dart';
 import 'package:rcj_scoreboard/models/scoreboard_binding.dart';
@@ -10,9 +11,9 @@ import 'package:rcj_scoreboard/models/scoreboard_result.dart';
 import 'package:rcj_scoreboard/models/team.dart';
 import 'package:rcj_scoreboard/services/ble_adapter_monitor.dart';
 import 'package:rcj_scoreboard/services/ble_bridge_service.dart';
+import 'package:rcj_scoreboard/services/live_event_service.dart';
 import 'package:rcj_scoreboard/services/match_data.dart';
 import 'package:rcj_scoreboard/services/match_state_store.dart';
-import 'package:rcj_scoreboard/services/mqtt.dart';
 import 'package:rcj_scoreboard/services/notification_service.dart';
 import 'package:rcj_scoreboard/services/preset_service.dart';
 import 'package:rcj_scoreboard/services/scoreboard_result_service.dart';
@@ -22,16 +23,17 @@ import 'package:rcj_scoreboard/utils/ble_address.dart';
 import 'package:rcj_scoreboard/utils/colors.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+part 'game_live.dart';
 part 'game_resume.dart';
 part 'game_scoreboard.dart';
 
 enum MatchStage { firstHalf, halfTime, secondHalf, fullTime }
 
 /// Root match state: two teams of five robot slots, the match clock and stage
-/// machine, the robot fan-out, and the sinks (MQTT + BLE bridge) every change
-/// is published to. Cold-resume persistence lives in [MatchPersistence], iOS
-/// pairing in [IosMacPairing], and the scoreboard-fixture link in
-/// [ScoreboardBinding]; this class orchestrates them.
+/// machine, the robot fan-out, and the BLE bridge display. Cold-resume
+/// persistence lives in [MatchPersistence], iOS pairing in [IosMacPairing], the
+/// scoreboard-fixture link in [ScoreboardBinding] and the live events in
+/// [LiveEventService]; this class orchestrates them.
 class Game with ChangeNotifier, WidgetsBindingObserver {
   static const _periodTimeKey = 'game_period_time';
   static const _halfTimeDurationKey = 'game_halftime_duration';
@@ -52,7 +54,6 @@ class Game with ChangeNotifier, WidgetsBindingObserver {
   static const _scoreboardBreak = 300;
 
   // ---- services ----
-  MqttService mqttService = MqttService();
   BleBridgeService bleBridgeService = BleBridgeService();
   final BleAdapterMonitor bleAdapterMonitor = BleAdapterMonitor();
   final MatchDataService matchDataService = MatchDataService();
@@ -60,6 +61,7 @@ class Game with ChangeNotifier, WidgetsBindingObserver {
   final WakelockService wakelockService = WakelockService();
   final ScoreboardResultService scoreboardResultService =
       ScoreboardResultService();
+  final LiveEventService liveEvents;
   late final MatchPersistence persistence = MatchPersistence(_buildSnapshot);
   late final IosMacPairing iosPairing = IosMacPairing(
     moduleById: _moduleById,
@@ -81,7 +83,17 @@ class Game with ChangeNotifier, WidgetsBindingObserver {
   // True while the resume catch-up replays missed ticks in one burst (no
   // per-tick vibration / heartbeat).
   bool _replaying = false;
+  // The time a replayed tick stands for; null while the clock runs live.
+  DateTime? _replayNow;
+  DateTime get _clockNow => _replayNow ?? DateTime.now();
   bool _fullTimeTeardownDone = false;
+
+  // ---- live events (#114) ----
+  // Play time when the match ended; a match ended early stops short of 2 halves.
+  int? _gameMsAtEnd;
+  // Module ids of the robots reported off the field.
+  final Set<int> _robotsOut = {};
+  bool _robotEventsHeld = false;
 
   // ---- settings ----
   int _periodTime = _defaultPeriodTime;
@@ -134,8 +146,10 @@ class Game with ChangeNotifier, WidgetsBindingObserver {
     if (callback != null) _requestScoreboardResultReview();
   }
 
-  Game() {
+  Game({LiveEventService? liveEvents})
+      : liveEvents = liveEvents ?? LiveEventService() {
     WidgetsBinding.instance.addObserver(this);
+    this.liveEvents.clock = _liveClock;
     for (final id in ['A', 'B']) {
       final base = id == 'A' ? 0 : _maxPlayers;
       teams.add(Team(
@@ -145,6 +159,10 @@ class Game with ChangeNotifier, WidgetsBindingObserver {
         id,
       ));
     }
+    for (final module in modules) {
+      module.addListener(_recordRobotChanges);
+    }
+    addListener(_keepScreenOnInMatch);
     gameInit();
     scoreboardResultService.addListener(_onScoreboardServiceUpdate);
     scoreboardResultService.onCurrentResultDelivered =
@@ -156,6 +174,12 @@ class Game with ChangeNotifier, WidgetsBindingObserver {
   Future<void> _loadPrefs() async {
     final prefs = _prefs = await SharedPreferences.getInstance();
     persistence.attach(MatchStateStore(prefs));
+    liveEvents.attach(prefs);
+    // Left by versions with MQTT; one of them is a password.
+    for (final key
+        in prefs.getKeys().where((k) => k.startsWith('mqtt_')).toList()) {
+      unawaited(prefs.remove(key));
+    }
     _loadTimingDefaults();
     _numberOfPlayers =
         (prefs.getInt(_numberOfPlayersKey) ?? _defaultPlayersPerTeam)
@@ -205,6 +229,9 @@ class Game with ChangeNotifier, WidgetsBindingObserver {
     callback();
   }
 
+  void _keepScreenOnInMatch() => wakelockService.scoreboardMatchOpen =
+      inGame && scoreboardResultService.matchConfig != null;
+
   // Request OS notification permission once, off the match-start path.
   void _maybeRequestNotificationPermission() {
     final prefs = _prefs;
@@ -252,6 +279,9 @@ class Game with ChangeNotifier, WidgetsBindingObserver {
     iosPairing.resolver.reset();
     _sb.resetForNewMatch();
     _fullTimeTeardownDone = false;
+    liveEvents.endRun();
+    _gameMsAtEnd = null;
+    _robotsOut.clear();
     _resetNoShowPenaltyGoals();
     stopTimer();
     for (final team in teams) {
@@ -265,7 +295,7 @@ class Game with ChangeNotifier, WidgetsBindingObserver {
       }
     }
     notifyListeners();
-    broadcastFullState();
+    broadcastScore();
   }
 
   void startTimer() {
@@ -277,7 +307,7 @@ class Game with ChangeNotifier, WidgetsBindingObserver {
       if (useIosBleUuid) iosPairing.resolver.stopForMatch();
     }
     isTimeRunning = true;
-    _runClockStartedAt = DateTime.now();
+    _runClockStartedAt = _clockNow;
     _runClockStartRemainingTime = _remainingTime;
     notifyListeners();
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -304,7 +334,7 @@ class Game with ChangeNotifier, WidgetsBindingObserver {
       _remainingTime--;
       _checkGameTimerVibration();
       if (!_noShowActive) notifyAllModulesTimer();
-      mqttService.publishTime(_remainingTime);
+      _recordRobotChanges();
       // ~5 s heartbeat for the clock freeze point (skipped during replay).
       if (!_replaying && _remainingTime % 5 == 0) persistence.flushNow();
       _maybeAwardNoShowPenaltyGoal();
@@ -318,10 +348,12 @@ class Game with ChangeNotifier, WidgetsBindingObserver {
           currentStage = MatchStage.halfTime;
           _remainingTime = halfTimeDuration;
           startTimer();
-          if (!robotsIdle) {
-            halfTimeAll();
-            onRequestSwitchTeamOrderDialog?.call();
-          }
+          _commandRobots(() {
+            if (!robotsIdle) halfTimeAll();
+          },
+              then: () => _recordLive('stage_change',
+                  {'from': GameLive._liveStage(MatchStage.firstHalf)}));
+          if (!robotsIdle) onRequestSwitchTeamOrderDialog?.call();
         case MatchStage.halfTime:
           _startSecondHalf(robotsIdle: robotsIdle);
         case MatchStage.secondHalf:
@@ -329,7 +361,6 @@ class Game with ChangeNotifier, WidgetsBindingObserver {
         case MatchStage.fullTime:
           debugPrint('tick at full time');
       }
-      _broadcastStageAndTime();
     }
 
     if (!_noShowActive &&
@@ -346,41 +377,48 @@ class Game with ChangeNotifier, WidgetsBindingObserver {
     currentStage = MatchStage.secondHalf;
     _remainingTime = periodTime;
     _lastNoShowGoalElapsed = 0;
-    // Modules parked in halfTime need the forced STOP dispatch.
-    if (!robotsIdle) stopAll(true, force: true);
+    _commandRobots(() {
+      // Modules parked in halfTime need the forced STOP dispatch.
+      if (!robotsIdle) stopAll(true, force: true);
+    },
+        then: () => _recordLive('stage_change',
+            {'from': GameLive._liveStage(MatchStage.halfTime)}));
     persistence.markDirtyAndFlush();
   }
 
   /// The one true *->fullTime transition, shared by the natural second-half
-  /// expiry and [endMatchEarly]. Callers broadcast + notify afterwards.
-  void _completeMatchToFullTime({bool forceStop = false}) {
+  /// expiry and [endMatchEarly], which passes the play time it stopped at.
+  /// Callers notify afterwards.
+  void _completeMatchToFullTime({bool forceStop = false, int? endedAtGameMs}) {
     final robotsIdle = _noShowActive;
     currentStage = MatchStage.fullTime;
+    _gameMsAtEnd = endedAtGameMs ?? _liveGameMs;
     _resetNoShowPenaltyGoals();
-    if (!robotsIdle) {
+    _commandRobots(() {
+      if (robotsIdle) return;
       stopAll(true, force: forceStop);
       gameOverAll();
-    }
+    },
+        then: () => _recordLive('match_end',
+            {'reason': endedAtGameMs == null ? 'time' : 'ended_early'}));
     _enterFullTimeResultReview();
     // Stop the OS autoConnect from chasing modules powered down for good.
     disconnectInactiveModules();
     iosPairing.resolver.reset();
     _persistOrClearAtFullTime();
-    unawaited(_teardownFieldTransportsAtFullTime());
+    unawaited(_releaseBridgeAtFullTime());
   }
 
-  /// Release the field infrastructure at full time (#87) so the next phone can
-  /// take over the bridge/MQTT session. Delayed 1 s (after the final "Game
-  /// Over" publish) and aborted if a new match started meanwhile.
-  Future<void> _teardownFieldTransportsAtFullTime() async {
+  /// Release the bridge at full time (#87) so the next phone can take over the
+  /// field. Delayed 1 s (after the final publish) and aborted if a new match
+  /// started meanwhile.
+  Future<void> _releaseBridgeAtFullTime() async {
     if (_fullTimeTeardownDone) return;
     _fullTimeTeardownDone = true;
     await Future<void>.delayed(const Duration(seconds: 1));
     bool stale() =>
         !_fullTimeTeardownDone || currentStage != MatchStage.fullTime;
     if (stale()) return;
-    // A bridge failure must not skip the MQTT teardown: a field session left
-    // claimed would collide with the next phone (#87).
     try {
       switch (bleBridgeService.connectionStateNotifier.value) {
         case BridgeConnectionState.connected:
@@ -393,23 +431,6 @@ class Game with ChangeNotifier, WidgetsBindingObserver {
     } catch (e) {
       debugPrint('Full-time bridge teardown failed: $e');
     }
-    if (stale()) return;
-    mqttService.disconnect();
-  }
-
-  /// Claim the field's MQTT topics on a fresh/confirmed match load (#88).
-  /// Fire-and-forget; on success the current state is rebroadcast because the
-  /// load-time broadcasts ran while still disconnected.
-  void _maybeAutoConnectMqttOnMatchLoad() {
-    if (!mqttService.isEnabled || mqttService.isConnected) return;
-    // No field topic -> no auto-connect, or retained state would land on the
-    // venue-shared base namespace (review #94).
-    if (mqttService.topic.isEmpty) return;
-    unawaited(mqttService.connect().then((connected) {
-      if (connected) broadcastFullState();
-    }).catchError((Object e) {
-      debugPrint('MQTT auto-connect failed: $e');
-    }, test: (e) => e is Exception));
   }
 
   void toggleTimer() {
@@ -418,15 +439,18 @@ class Game with ChangeNotifier, WidgetsBindingObserver {
       case MatchStage.secondHalf:
         if (isGameRunning) {
           stopTimer();
-          if (!_noShowActive) stopAll(false);
+          _commandRobots(() {
+            if (!_noShowActive) stopAll(false);
+          }, then: () => _recordLive('clock_stop'));
         } else {
           startTimer();
-          if (!_noShowActive) playAll(clearPenalties: false);
+          _commandRobots(() {
+            if (!_noShowActive) playAll(clearPenalties: false);
+          }, then: () => _recordLive('clock_start'));
         }
       case MatchStage.halfTime: // SKIP
         _haltClock();
         _startSecondHalf(robotsIdle: _noShowActive);
-        _broadcastStageAndTime();
         notifyListeners();
       case MatchStage.fullTime: // REPEAT
         gameInit();
@@ -444,8 +468,7 @@ class Game with ChangeNotifier, WidgetsBindingObserver {
   void toggleTeamOrder() {
     teams = teams.reversed.toList();
     notifyListeners();
-    _broadcastTeamInfo();
-    _broadcastScore();
+    broadcastScore();
     persistence.markDirtyAndFlush();
   }
 
@@ -460,11 +483,15 @@ class Game with ChangeNotifier, WidgetsBindingObserver {
       disconnectAll();
     } else if (isSomeonePlaying) {
       stopAll(true);
+      _recordRobotChanges();
       persistence.markDirtyAndFlush();
     } else {
-      if (!isTimeRunning && _inPlayHalf) startTimer();
+      final startsClock = !isTimeRunning && _inPlayHalf;
+      if (startsClock) startTimer();
       // Penalty-aware, like the central START: never zero a live penalty.
-      playAll(clearPenalties: false);
+      _commandRobots(() => playAll(clearPenalties: false), then: () {
+        if (startsClock) _recordLive('clock_start');
+      });
     }
   }
 
@@ -473,9 +500,14 @@ class Game with ChangeNotifier, WidgetsBindingObserver {
   /// One-time correction while the clock is stopped in a half. Floors at 1 s:
   /// an active half is never left stopped at 0:00.
   void setRemainingTime(int seconds) {
+    final from = {
+      'from_game_ms': _liveGameMs,
+      'from_remaining_ms': _remainingTime * 1000,
+    };
+    final before = _remainingTime;
     _remainingTime = seconds.clamp(1, periodTime);
+    if (_remainingTime != before) _recordLive('clock_set', from);
     notifyListeners();
-    _broadcastStageAndTime();
     persistence.markDirtyAndFlush();
   }
 
@@ -491,12 +523,21 @@ class Game with ChangeNotifier, WidgetsBindingObserver {
     gameInit(resetModules: false);
     _noShowScoringTeamId = scoringTeam.id;
     startTimer();
+    _recordLive('clock_start');
   }
 
   void stopNoShowPenaltyGoals() {
+    final stopsClock = isGameRunning;
     _resetNoShowPenaltyGoals();
     stopTimer();
+    if (stopsClock) _recordLive('clock_stop');
   }
+
+  /// A goal tapped on the team panel: also stops all robots.
+  void scoreGoal(Team team) => _changeScore(team, 1, stopRobots: true);
+
+  /// A correction by one goal in the team editor.
+  void correctScore(Team team, int delta) => _changeScore(team, delta);
 
   void _resetNoShowPenaltyGoals() {
     _noShowScoringTeamId = null;
@@ -516,9 +557,8 @@ class Game with ChangeNotifier, WidgetsBindingObserver {
     if (team.score - _opponentOf(team).score >= _maxNoShowGoalDifference) {
       return;
     }
-    team.addScore(1);
     _lastNoShowGoalElapsed = elapsed;
-    notifyModulesScore();
+    _changeScore(team, 1, automatic: true);
   }
 
   // ---- alerts ----
@@ -563,6 +603,7 @@ class Game with ChangeNotifier, WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) liveEvents.retry();
     if (!isTimeRunning) return;
     if (state == AppLifecycleState.paused) {
       _scheduleBackgroundNotifications();
@@ -579,14 +620,13 @@ class Game with ChangeNotifier, WidgetsBindingObserver {
         (anchorRemaining - _remainingTime).clamp(0, anchorRemaining);
     final ticks = (elapsed - alreadyApplied).clamp(0, _maxResumeCatchUpTicks());
     _replaying = true;
-    for (var i = 0; i < ticks && isTimeRunning; i++) {
+    for (var i = 1; i <= ticks && isTimeRunning; i++) {
+      _replayNow = anchor.add(Duration(seconds: alreadyApplied + i));
       _tickTimer();
     }
+    _replayNow = null;
     _replaying = false;
-    if (ticks == 0) {
-      _broadcastStageAndTime();
-      notifyListeners();
-    }
+    if (ticks == 0) notifyListeners();
     // Heartbeat was suppressed during replay; flush once, unless the replay
     // reached full time (that tick already cleared the snapshot).
     if (currentStage != MatchStage.fullTime) persistence.flushNow();
@@ -628,7 +668,7 @@ class Game with ChangeNotifier, WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
     iosPairing.dispose();
-    mqttService.dispose();
+    liveEvents.dispose();
     bleBridgeService.dispose();
     wakelockService.dispose();
     scoreboardResultService.removeListener(_onScoreboardServiceUpdate);
@@ -695,7 +735,7 @@ class Game with ChangeNotifier, WidgetsBindingObserver {
     for (final m in _enabledModules.where((m) => m.isConnected)) {
       m.bleSendScore();
     }
-    _broadcastScore();
+    broadcastScore();
     persistence.markDirtyAndFlush();
   }
 
@@ -710,15 +750,9 @@ class Game with ChangeNotifier, WidgetsBindingObserver {
     if (modules.where((m) => m.isPlaying).length < 2) notifyListeners();
   }
 
-  // ---- sinks: MQTT + BLE bridge, always published together ----
+  // ---- BLE bridge display ----
 
-  void _broadcastTeamInfo() {
-    mqttService.publishTeamNames(teams);
-    mqttService.publishTeam(teams);
-  }
-
-  void _broadcastScore() {
-    mqttService.publishScore(teams);
+  void broadcastScore() {
     // Both scores before both colours: a partial drain (link drop, the
     // full-time budget) must not strand team 2's score behind team 1's colour.
     for (final (i, team) in teams.indexed) {
@@ -730,27 +764,13 @@ class Game with ChangeNotifier, WidgetsBindingObserver {
     }
   }
 
-  void _broadcastStageAndTime() {
-    mqttService.publishGameState(currentStage);
-    mqttService.publishTime(_remainingTime);
-  }
-
-  void broadcastFullState() {
-    _broadcastStageAndTime();
-    _broadcastTeamInfo();
-    _broadcastScore();
-  }
-
   // ---- settings ----
 
   int get periodTime => _periodTime;
   set periodTime(int value) {
     _periodTime = value;
     _prefs?.setInt(_periodTimeKey, value);
-    if (currentStage == MatchStage.fullTime) {
-      _remainingTime = value;
-      _broadcastStageAndTime();
-    }
+    if (currentStage == MatchStage.fullTime) _remainingTime = value;
     notifyListeners();
   }
 
@@ -820,14 +840,11 @@ class Game with ChangeNotifier, WidgetsBindingObserver {
     if (match == null) return;
     teams[0].name = match.team1;
     teams[1].name = match.team2;
-    mqttService.topicField = match.field;
-    _broadcastTeamInfo();
     persistence.markDirtyAndFlush();
   }
 
   void setTeamName(Team team, String value) {
     team.name = value;
-    _broadcastTeamInfo();
     persistence.markDirtyAndFlush();
   }
 

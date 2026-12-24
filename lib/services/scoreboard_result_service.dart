@@ -57,6 +57,8 @@ class ScoreboardResultService with ChangeNotifier {
   ScoreboardMatchConfig? get pendingMatchConfig => _pendingMatchConfig;
   String get statusMessage => _statusMessage;
   bool get hasToken => _token?.isNotEmpty ?? false;
+  String? get token => _token;
+  Uri get baseUri => _baseUri;
   List<ResultOutboxItem> get outbox => List.unmodifiable(_outbox);
   bool get hasConflict => conflictCount > 0;
   int get pendingCount => _count(ResultSubmissionState.pending);

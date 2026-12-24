@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-/// Bridge protocol ("MQTT-over-BLE"): each message is a (topic, value) pair
+/// Bridge protocol: each message is a (topic, value) pair
 /// framed as UTF-8 bytes `<topic> 0x00 <value>`, written to the Nordic UART
 /// TX characteristic. The bridge shares the robot modules' service UUIDs and is
 /// told apart only by its address.

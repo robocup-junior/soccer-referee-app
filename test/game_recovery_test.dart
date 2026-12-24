@@ -1,7 +1,7 @@
 // Tests for match cold-resume (#45): persistence wiring + restore flow.
 //
 // Like game_remaining_time_test, these use testWidgets because the Game
-// constructor stands up wakelock/notification/MQTT/bridge services whose
+// constructor stands up wakelock/notification/bridge services whose
 // platform-channel calls reject asynchronously in the headless test VM; the
 // widget binding tolerates those pending replies. We avoid leaving real Timers
 // pending (Timer.periodic from startTimer, and the 100 ms staggered fan-out
@@ -15,8 +15,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'helpers/mqtt_guard.dart';
-
 import 'package:rcj_scoreboard/models/game.dart';
 import 'package:rcj_scoreboard/models/module.dart';
 import 'package:rcj_scoreboard/models/scoreboard_result.dart';
@@ -24,76 +22,6 @@ import 'package:rcj_scoreboard/models/team.dart';
 import 'package:rcj_scoreboard/widgets/team_panel.dart';
 import 'package:rcj_scoreboard/services/ble_bridge_service.dart';
 import 'package:rcj_scoreboard/services/match_state_store.dart';
-import 'package:rcj_scoreboard/services/mqtt.dart';
-
-class _RecordingMqttService extends MqttService {
-  _RecordingMqttService(
-    this.log, {
-    this.enabled = true,
-    this.throwOnConnect = false,
-    MqttConnectionStateEx initialState = MqttConnectionStateEx.connected,
-  }) {
-    connectionStateNotifier.value = initialState;
-  }
-
-  final List<String> log;
-  final bool enabled;
-  final bool throwOnConnect;
-  String _topic = '';
-  int connectCalls = 0;
-  int disconnectCalls = 0;
-
-  @override
-  bool get isEnabled => enabled;
-
-  @override
-  bool get isConnected =>
-      connectionStateNotifier.value == MqttConnectionStateEx.connected;
-
-  @override
-  String get topic => _topic;
-
-  @override
-  String get fieldNumber => _topic.replaceFirst('field_', '');
-
-  @override
-  set topic(String value) {
-    if (value.isNotEmpty) _topic = value;
-  }
-
-  @override
-  set topicField(String value) {
-    topic = 'field_$value';
-  }
-
-  @override
-  Future<bool> connect() async {
-    connectCalls++;
-    log.add('mqtt:connect');
-    if (throwOnConnect) {
-      throw Exception('broker exploded');
-    }
-    connectionStateNotifier.value = MqttConnectionStateEx.connected;
-    return true;
-  }
-
-  @override
-  void publishGameState(MatchStage state) {
-    log.add('mqtt:publishGameState:${state.name}');
-  }
-
-  @override
-  void publishTime(int remainingTime) {
-    log.add('mqtt:publishTime:$remainingTime');
-  }
-
-  @override
-  void disconnect() {
-    disconnectCalls++;
-    log.add('mqtt:disconnect');
-    connectionStateNotifier.value = MqttConnectionStateEx.disconnected;
-  }
-}
 
 class _RecordingBleBridgeService extends BleBridgeService {
   _RecordingBleBridgeService(this.log);
@@ -166,14 +94,13 @@ Map<String, dynamic> _scoreboardConfig({
   int durationSeconds = 600,
   String homeTeamName = 'Home',
   String awayTeamName = 'Away',
-  String venue = 'Field 1',
 }) =>
     {
       'match_code': matchCode,
       'home_team': homeTeamName,
       'away_team': awayTeamName,
       'home_is_left': homeIsLeft,
-      'venue': venue,
+      'venue': 'Field 1',
       'scheduled_start': null,
       'duration_seconds': durationSeconds,
       'timezone': 'Europe/Prague',
@@ -273,7 +200,6 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     prefs = await SharedPreferences.getInstance();
     await prefs.clear();
-    await seedMqttDisabledForGameTests();
   });
 
   Future<void> persist(MatchSnapshot snapshot) async {
@@ -841,41 +767,6 @@ void main() {
       expect(result.version, 4);
 
       await tester.pump(const Duration(milliseconds: 1500));
-      game.dispose();
-    });
-
-    testWidgets(
-        'late config on a suppressed in-game resume applies the venue field (#50)',
-        (tester) async {
-      // Resume a referee match WHILE its fixture config has not surfaced yet, so
-      // the match runs suppressed on the manual/persisted field. When the bound
-      // config later arrives, _applyScoreboardMatchConfig re-arms (bypassing the
-      // dedupe) and must apply the venue field even though we are inGame — the
-      // `if (!inGame) gameInit()` broadcast is skipped on this path.
-      await persist(_snap(
-        stage: 'secondHalf',
-        remainingTime: 200,
-        isRefereeMatch: true,
-        scoreboardMatchCode: 'M-FLD',
-        scoreboardVersion: 1,
-        scoreboardHomeTeamId: 'A',
-        scoreboardAwayTeamId: 'B',
-      ));
-      final game = Game();
-      await settleLoad(tester);
-      expect(game.scoreboardResultService.matchConfig, isNull);
-
-      game.resumePendingMatch(); // suppressed: no config yet
-      // _scoreboardConfig uses venue 'Field 1'.
-      game.scoreboardResultService.debugApplyMatchConfig(
-        ScoreboardMatchConfig.fromJson(
-          _scoreboardConfig(matchCode: 'M-FLD', version: 1),
-        ),
-        token: 'test-token',
-      );
-      await tester.pump();
-
-      expect(game.mqttService.topic, 'field_1');
       game.dispose();
     });
 
@@ -2429,22 +2320,20 @@ void main() {
       await tester.pump();
     }
 
-    testWidgets('a failing bridge teardown still disconnects MQTT',
+    testWidgets('a failing bridge teardown does not escape as an error',
         (tester) async {
       final game = await loadScoreboardFixture(tester);
       final log = <String>[];
-      final mqtt = _RecordingMqttService(log);
       final bridge = _RecordingBleBridgeService(log)..throwOnDrain = true;
       bridge.connectionStateNotifier.value = BridgeConnectionState.connected;
-      game.mqttService = mqtt;
       game.bleBridgeService = bridge;
 
+      // An exception escaping the fire-and-forget teardown would surface as
+      // an uncaught async error and fail this test via the widget binding.
       game.endMatchEarly();
       await pumpPastTransportTeardownDelay(tester);
 
       expect(bridge.disconnectAfterDrainCalls, 1);
-      expect(mqtt.disconnectCalls, 1,
-          reason: 'a bridge failure must not leave the field MQTT claimed');
       await tester.pump(const Duration(seconds: 2));
       game.dispose();
     });
@@ -2467,15 +2356,12 @@ void main() {
       game.dispose();
     });
 
-    testWidgets(
-        'tears down connected bridge and MQTT after the final full-time publish',
+    testWidgets('tears down a connected bridge after full time',
         (tester) async {
       final game = await loadScoreboardFixture(tester);
       final log = <String>[];
-      final mqtt = _RecordingMqttService(log);
       final bridge = _RecordingBleBridgeService(log);
       bridge.connectionStateNotifier.value = BridgeConnectionState.connected;
-      game.mqttService = mqtt;
       game.bleBridgeService = bridge;
 
       game.endMatchEarly();
@@ -2484,12 +2370,6 @@ void main() {
       await pumpPastTransportTeardownDelay(tester);
 
       expect(bridge.disconnectAfterDrainCalls, 1);
-      expect(mqtt.disconnectCalls, 1);
-      final publishIndex = log.indexOf('mqtt:publishGameState:fullTime');
-      final disconnectIndex = log.indexOf('mqtt:disconnect');
-      expect(publishIndex, isNonNegative);
-      expect(disconnectIndex, isNonNegative);
-      expect(publishIndex, lessThan(disconnectIndex));
 
       game.dispose();
     });
@@ -2498,10 +2378,8 @@ void main() {
         (tester) async {
       final game = await loadScoreboardFixture(tester);
       final log = <String>[];
-      final mqtt = _RecordingMqttService(log);
       final bridge = _RecordingBleBridgeService(log);
       bridge.connectionStateNotifier.value = BridgeConnectionState.connected;
-      game.mqttService = mqtt;
       game.bleBridgeService = bridge;
 
       game.endMatchEarly();
@@ -2512,20 +2390,17 @@ void main() {
       await pumpPastTransportTeardownDelay(tester);
 
       expect(bridge.disconnectAfterDrainCalls, 0);
-      expect(mqtt.disconnectCalls, 0);
 
       game.dispose();
     });
 
-    testWidgets('REPEAT mid-drain does not disconnect the new match MQTT',
+    testWidgets('REPEAT mid-drain keeps the bridge for the new match',
         (tester) async {
       final game = await loadScoreboardFixture(tester);
       final log = <String>[];
-      final mqtt = _RecordingMqttService(log);
       final bridge = _RecordingBleBridgeService(log);
       bridge.connectionStateNotifier.value = BridgeConnectionState.connected;
       bridge.drainGate = Completer<void>();
-      game.mqttService = mqtt;
       game.bleBridgeService = bridge;
 
       game.endMatchEarly();
@@ -2533,7 +2408,6 @@ void main() {
       // drain (the longest real window — up to 3 s when a bridge is live).
       await pumpPastTransportTeardownDelay(tester);
       expect(bridge.disconnectAfterDrainCalls, 1);
-      expect(mqtt.disconnectCalls, 0);
 
       // REPEAT lands mid-drain: a new match starts (gameInit re-arms the
       // teardown epoch), then the drain finally completes.
@@ -2543,14 +2417,12 @@ void main() {
       await tester.pump();
       await tester.pump();
 
-      // The stale teardown must keep the bridge (drain aborts) and must not
-      // touch the new match's MQTT session.
+      // The stale teardown must keep the bridge (drain aborts).
       expect(
         bridge.connectionStateNotifier.value,
         BridgeConnectionState.connected,
       );
       expect(log, contains('bridge:drainAborted'));
-      expect(mqtt.disconnectCalls, 0);
 
       game.dispose();
     });
@@ -2560,10 +2432,8 @@ void main() {
         (tester) async {
       final game = await loadScoreboardFixture(tester);
       final log = <String>[];
-      final mqtt = _RecordingMqttService(log);
       final bridge = _RecordingBleBridgeService(log);
       bridge.connectionStateNotifier.value = BridgeConnectionState.connecting;
-      game.mqttService = mqtt;
       game.bleBridgeService = bridge;
 
       game.endMatchEarly();
@@ -2577,221 +2447,7 @@ void main() {
         bridge.connectionStateNotifier.value,
         BridgeConnectionState.disconnected,
       );
-      expect(mqtt.disconnectCalls, 1);
 
-      game.dispose();
-    });
-  });
-
-  group('mqtt auto-connect on match load (#88)', () {
-    Future<Game> gameWithRecordingMqtt(
-      WidgetTester tester, {
-      bool enabled = true,
-      bool throwOnConnect = false,
-      MqttConnectionStateEx initialState = MqttConnectionStateEx.disconnected,
-    }) async {
-      final game = Game();
-      await settleLoad(tester);
-      game.mqttService = _RecordingMqttService(
-        <String>[],
-        enabled: enabled,
-        throwOnConnect: throwOnConnect,
-        initialState: initialState,
-      );
-      return game;
-    }
-
-    void applyConfig(
-      Game game, {
-      String matchCode = 'M-88',
-      int version = 1,
-      String venue = 'Field 1',
-    }) {
-      game.scoreboardResultService.debugApplyMatchConfig(
-        ScoreboardMatchConfig.fromJson(
-          _scoreboardConfig(
-              matchCode: matchCode, version: version, venue: venue),
-        ),
-        token: 'test-token',
-        baseUri: Uri.parse('http://127.0.0.1:9'),
-      );
-    }
-
-    Future<void> pumpPastTransportTeardownDelay(WidgetTester tester) async {
-      await tester.pump(const Duration(seconds: 1));
-      await tester.pump();
-    }
-
-    testWidgets('successful auto-connect rebroadcasts the loaded match state',
-        (tester) async {
-      final game = await gameWithRecordingMqtt(tester);
-      final mqtt = game.mqttService as _RecordingMqttService;
-
-      applyConfig(game);
-      await tester.pump();
-
-      // The load path's gameInit() broadcasts ran while MQTT was still
-      // disconnected (dropped), so the hook must rebroadcast after the
-      // connect succeeds — otherwise the new field_N keeps the previous
-      // match's retained data until the first in-match event.
-      final connectIndex = mqtt.log.indexOf('mqtt:connect');
-      final stateIndex =
-          mqtt.log.lastIndexOf('mqtt:publishGameState:firstHalf');
-      expect(connectIndex, isNonNegative);
-      expect(stateIndex, isNonNegative);
-      expect(stateIndex, greaterThan(connectIndex));
-
-      game.dispose();
-    });
-
-    testWidgets('deduped same fixture does not connect again', (tester) async {
-      final game = await gameWithRecordingMqtt(tester);
-      final mqtt = game.mqttService as _RecordingMqttService;
-
-      applyConfig(game);
-      await tester.pump();
-      applyConfig(game);
-      await tester.pump();
-
-      expect(mqtt.connectCalls, 1);
-      game.dispose();
-    });
-
-    testWidgets(
-        'a no-digit venue with no configured field does not auto-connect',
-        (tester) async {
-      // Review #94: with an empty topic the rebroadcast would land RETAINED
-      // state on the venue-shared rcj_soccer/* base namespace ("Center
-      // Court" is a supported no-digit venue, #50).
-      final game = await gameWithRecordingMqtt(tester);
-      final mqtt = game.mqttService as _RecordingMqttService;
-      expect(mqtt.topic, isEmpty);
-
-      applyConfig(game, venue: 'Center Court');
-      await tester.pump();
-
-      expect(mqtt.connectCalls, 0);
-      game.dispose();
-    });
-
-    testWidgets(
-        'a no-digit venue still auto-connects when a field is configured',
-        (tester) async {
-      final game = await gameWithRecordingMqtt(tester);
-      final mqtt = game.mqttService as _RecordingMqttService;
-      mqtt.topicField = '3';
-
-      applyConfig(game, venue: 'Center Court');
-      await tester.pump();
-
-      expect(mqtt.connectCalls, 1);
-      game.dispose();
-    });
-
-    testWidgets('disabled MQTT is not auto-connected', (tester) async {
-      final game = await gameWithRecordingMqtt(tester, enabled: false);
-      final mqtt = game.mqttService as _RecordingMqttService;
-
-      applyConfig(game);
-      await tester.pump();
-
-      expect(mqtt.connectCalls, 0);
-      game.dispose();
-    });
-
-    testWidgets(
-        'auto-connect proceeds and rebroadcasts while the state reads '
-        'connecting', (tester) async {
-      // The bounded reconnect loop pins the public state at `connecting`
-      // almost continuously during a broker blip; a load in that window must
-      // still get its serialized connect + rebroadcast, or the new fixture's
-      // retained topics keep the previous match's data.
-      final game = await gameWithRecordingMqtt(
-        tester,
-        initialState: MqttConnectionStateEx.connecting,
-      );
-      final mqtt = game.mqttService as _RecordingMqttService;
-
-      applyConfig(game);
-      await tester.pump();
-
-      expect(mqtt.connectCalls, 1);
-      final connectIndex = mqtt.log.indexOf('mqtt:connect');
-      final stateIndex =
-          mqtt.log.lastIndexOf('mqtt:publishGameState:firstHalf');
-      expect(stateIndex, greaterThan(connectIndex));
-      game.dispose();
-    });
-
-    testWidgets('a throwing connect does not crash the load path',
-        (tester) async {
-      final game = await gameWithRecordingMqtt(tester, throwOnConnect: true);
-      final mqtt = game.mqttService as _RecordingMqttService;
-
-      // An exception escaping the fire-and-forget hook would surface as an
-      // uncaught async error and fail this test via the widget binding.
-      applyConfig(game);
-      await tester.pump();
-
-      expect(mqtt.connectCalls, 1);
-      expect(game.currentStage, MatchStage.firstHalf);
-      game.dispose();
-    });
-
-    testWidgets(
-        'same-fixture full-time version bump after teardown does not reconnect',
-        (tester) async {
-      final game = await gameWithRecordingMqtt(tester);
-      final mqtt = game.mqttService as _RecordingMqttService;
-
-      applyConfig(game);
-      await tester.pump();
-      expect(mqtt.connectCalls, 1);
-
-      game.endMatchEarly();
-      await pumpPastTransportTeardownDelay(tester);
-      expect(game.currentStage, MatchStage.fullTime);
-      expect(
-        mqtt.connectionStateNotifier.value,
-        MqttConnectionStateEx.disconnected,
-      );
-
-      applyConfig(game, version: 2);
-      await tester.pump();
-
-      expect(mqtt.connectCalls, 1);
-      game.dispose();
-    });
-
-    testWidgets('confirmed new-fixture Load at full time reconnects',
-        (tester) async {
-      final game = await gameWithRecordingMqtt(tester);
-      final mqtt = game.mqttService as _RecordingMqttService;
-
-      applyConfig(game, matchCode: 'M-88-A');
-      await tester.pump();
-      expect(mqtt.connectCalls, 1);
-
-      game.endMatchEarly();
-      await pumpPastTransportTeardownDelay(tester);
-      expect(game.currentStage, MatchStage.fullTime);
-      expect(
-        mqtt.connectionStateNotifier.value,
-        MqttConnectionStateEx.disconnected,
-      );
-
-      game.scoreboardResultService.debugApplyPendingMatchConfig(
-        ScoreboardMatchConfig.fromJson(
-          _scoreboardConfig(matchCode: 'M-88-B', version: 1),
-        ),
-        token: 'test-token',
-        baseUri: Uri.parse('http://127.0.0.1:9'),
-      );
-      await tester.pump();
-      await game.confirmScoreboardMatch();
-      await tester.pump();
-
-      expect(mqtt.connectCalls, 2);
       game.dispose();
     });
   });

@@ -30,6 +30,7 @@ extension GameResume on Game {
           : null,
       scoreboardHomeTeamId: isReferee ? _sb.homeTeamId : null,
       scoreboardAwayTeamId: isReferee ? _sb.awayTeamId : null,
+      liveRunId: liveEvents.currentRunId,
       teams: teams
           .map((t) => TeamSnapshot(id: t.id, name: t.name, score: t.score))
           .toList(),
@@ -57,6 +58,8 @@ extension GameResume on Game {
   void resumePendingMatch() {
     final snapshot = _pendingResume;
     if (snapshot == null) return;
+    // The scoreboard knows the penalties being restored.
+    _robotEventsHeld = true;
     persistence.suppress(() {
       final stage = Game._stageFromName(snapshot.stage);
       currentStage = stage;
@@ -68,6 +71,7 @@ extension GameResume on Game {
         final snap = byId[module.moduleId];
         if (snap != null) module.restoreFromSnapshot(snap);
       }
+      _robotEventsHeld = false;
       if (useIosBleUuid) {
         // A slot saved while still awaiting its UUID: resume its resolution.
         for (final m in _enabledModules
@@ -84,8 +88,9 @@ extension GameResume on Game {
       } else {
         _haltClock();
       }
-      broadcastFullState();
+      broadcastScore();
     });
+    _resumeLiveRun(snapshot);
     _pendingResume = null;
     persistence.flushNow();
     _notify();
@@ -120,8 +125,6 @@ extension GameResume on Game {
     }
     _sb.appliedSignature = config.signature;
     _sb.suppressFinalResult = false;
-    // Seeding the signature dedupes the later apply, so set the field here.
-    _applyVenueField(config);
   }
 
   /// Referee chose Discard: fresh match, snapshot cleared (awaited so an
@@ -167,8 +170,9 @@ extension GameResume on Game {
       } else {
         _sb.suppressFinalResult = true;
       }
-      broadcastFullState();
+      broadcastScore();
     });
+    _resumeLiveRun(snapshot);
     _notify();
   }
 }

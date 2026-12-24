@@ -1,7 +1,7 @@
 # RCJ Soccer RefMate — CLAUDE.md
 
 ## What this project is
-Cross-platform **Android + iOS (iPhone)** Flutter app (portrait-only) that controls RoboCup Junior Soccer robot modules via BLE and publishes match data via MQTT. Up to 10 robot modules are connected simultaneously. The UI is intentionally protected against accidental touch by requiring **double-tap** for all critical actions (start/stop robots, score goals, toggle timer). **Every change must work on both Android and iOS** (iOS support was added with Fabian; e.g. App Links on Android map to Universal Links on iOS).
+Cross-platform **Android + iOS (iPhone)** Flutter app (portrait-only) that controls RoboCup Junior Soccer robot modules via BLE and sends live match events to the scoreboard over an encrypted connection (see `docs/ai/08_LIVE_EVENTS.md`). Up to 10 robot modules are connected simultaneously. The UI is intentionally protected against accidental touch by requiring **double-tap** for all critical actions (start/stop robots, score goals, toggle timer). **Every change must work on both Android and iOS** (iOS support was added with Fabian; e.g. App Links on Android map to Universal Links on iOS).
 
 ## Critical invariants — never violate these
 1. **Robot START/STOP latency**: `bleSendPlayAll()` and `bleSendStopAll()` use `timeout:0` (fire-and-forget) and are launched without `await` so all modules fire simultaneously. Never add awaits, blocking calls, queues, or synchronization that could delay or serialize robot commands.
@@ -28,7 +28,7 @@ Cross-platform **Android + iOS (iPhone)** Flutter app (portrait-only) that contr
 | Path | Role |
 |---|---|
 | `lib/main.dart` | Entry point, provider setup |
-| `lib/models/game.dart` | `Game`: teams, match clock + stage machine, robot fan-out, MQTT/bridge sinks, settings |
+| `lib/models/game.dart` | `Game`: teams, match clock + stage machine, robot fan-out, bridge sink, settings |
 | `lib/models/game_scoreboard.dart` | part of `game.dart`: scoreboard fixture apply/pair, result review + submit |
 | `lib/models/game_resume.dart` | part of `game.dart`: cold-resume snapshot build/restore |
 | `lib/models/match_persistence.dart` | `MatchPersistence`: dirty flag / coalesced flush / clear of the resume snapshot |
@@ -40,8 +40,8 @@ Cross-platform **Android + iOS (iPhone)** Flutter app (portrait-only) that contr
 | `lib/models/bridge_message.dart` | `BridgeMessage` framing (`topic\x00value`) + `BridgeTopics` |
 | `lib/services/scoreboard_result_service.dart` | Deep-link fixture staging/commit, retrying result outbox |
 | `lib/services/referee_link.dart` | `parseRefereeLink`: https / `rcjrefmate://` link parsing |
-| `lib/services/mqtt.dart` | MQTT publish, serialized connect, bounded reconnect |
-| `lib/services/ble_bridge_service.dart` | BLE scoreboard bridge: MQTT-over-BLE publish, dedup queue, write-with-response ACK |
+| `lib/services/live_event_service.dart`, `live_sender.dart`, `device_identity.dart` | Live events to the scoreboard: saved events, sending, signing (see `docs/ai/08_LIVE_EVENTS.md`) |
+| `lib/services/ble_bridge_service.dart` | BLE scoreboard bridge: `(topic,value)` publish, dedup queue, write-with-response ACK |
 | `lib/services/ios_mac_resolver.dart` | iOS batch-scan resolve loop; scans only between play, stops at kickoff |
 | `lib/services/match_state_store.dart` | Snapshot schema + tombstoned, coalesced prefs writes |
 | `lib/services/match_data.dart` | HTTP fetch of the catigoal match schedule |
@@ -53,7 +53,7 @@ Cross-platform **Android + iOS (iPhone)** Flutter app (portrait-only) that contr
 | `lib/widgets/game_prompts.dart` | `GamePrompts`: the four Game→Home dialogs (side switch, resume, load, review) |
 | `lib/widgets/` (module_button, team_panel, time_settings_sheet, settings_widgets, module_presets_section, bluetooth_banner) | Home/Settings building blocks |
 | `lib/screens/home.dart` | Main control UI |
-| `lib/screens/settings.dart` | All settings (MQTT, bridge, game params, match data) |
+| `lib/screens/settings.dart` | All settings (bridge, game params, match data) |
 | `lib/screens/module_settings.dart` | Per-module BLE connect/scan/QR |
 | `lib/screens/scoreboard_result_review.dart` | Full-time result review + submit |
 | `lib/screens/mac_qr_scanner.dart` | QR scan to MAC address (+ iOS UUID resolve helper) |
@@ -63,9 +63,9 @@ Cross-platform **Android + iOS (iPhone)** Flutter app (portrait-only) that contr
 ## Shipped (Play release 0.9.8 / versionCode 10, 2026-06-01, tag `v0.9.8`)
 1. **Android 15 / Google Play compliance** — Flutter 3.44 upgrade, NDK r28.2, AGP
    8.11.1, Gradle 8.14, Kotlin 2.2.20; 16 kB page alignment verified (64-bit ABIs).
-2. **BLE bridge feature (iteration 1)** — MQTT-over-BLE scoreboard bridge. Phone
-   publishes the same `(topic,value)` data to both MQTT and the bridge; the bridge
-   path is fully separate from robot control. See `05_BLE_BRIDGE_FEATURE_PLAN.md`.
+2. **BLE bridge feature (iteration 1)** — BLE scoreboard bridge. Phone publishes
+   scores and team colours to the bridge as `(topic,value)` pairs; the bridge path
+   is fully separate from robot control. See `05_BLE_BRIDGE_FEATURE_PLAN.md`.
    Firmware lives in a separate FW repo (written by the owner).
 3. **UI polish** — module/bridge "Connecting…" status (autoConnect no longer flashes
    "Disconnected" mid-retry), Cancel a stuck "Connecting…" module, adaptive launcher

@@ -94,6 +94,7 @@ class MatchSnapshot {
     this.scoreboardVersion,
     this.scoreboardHomeTeamId,
     this.scoreboardAwayTeamId,
+    this.liveRunId,
   });
 
   final int version;
@@ -111,6 +112,9 @@ class MatchSnapshot {
   final String? scoreboardHomeTeamId;
   final String? scoreboardAwayTeamId;
 
+  /// The live event run (#114) that "Resume" continues.
+  final String? liveRunId;
+
   Map<String, dynamic> toJson() => {
         'version': version,
         'stage': stage,
@@ -126,6 +130,7 @@ class MatchSnapshot {
         'scoreboardVersion': scoreboardVersion,
         'scoreboardHomeTeamId': scoreboardHomeTeamId,
         'scoreboardAwayTeamId': scoreboardAwayTeamId,
+        'liveRunId': liveRunId,
       };
 
   factory MatchSnapshot.fromJson(Map<String, dynamic> json) => MatchSnapshot(
@@ -147,6 +152,7 @@ class MatchSnapshot {
         scoreboardVersion: (json['scoreboardVersion'] as num?)?.toInt(),
         scoreboardHomeTeamId: json['scoreboardHomeTeamId'] as String?,
         scoreboardAwayTeamId: json['scoreboardAwayTeamId'] as String?,
+        liveRunId: json['liveRunId'] as String?,
       );
 }
 

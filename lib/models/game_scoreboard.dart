@@ -12,6 +12,11 @@ extension GameScoreboard on Game {
     }
     final config = scoreboardResultService.matchConfig;
     if (config != null) {
+      final service = scoreboardResultService;
+      if (service.hasToken) {
+        liveEvents.adoptToken(
+            config.matchCode, service.baseUri.toString(), service.token!);
+      }
       _applyScoreboardMatchConfig(config);
       // Pair after the apply so gameInit's enable state is settled; runs even
       // when the apply deduped, so a MAC-only refresh still pairs.
@@ -68,16 +73,6 @@ extension GameScoreboard on Game {
     }
   }
 
-  /// Point MQTT at the fixture's field. A venue without a number leaves a
-  /// manually-set field untouched (#50). Returns true if the topic changed.
-  bool _applyVenueField(ScoreboardMatchConfig config) {
-    final field = fieldNumberFromVenue(config.venueShortName);
-    if (field.isEmpty) return false;
-    final previous = mqttService.topic;
-    mqttService.topicField = field;
-    return mqttService.topic != previous;
-  }
-
   void _applyScoreboardMatchConfig(ScoreboardMatchConfig config) {
     final confirmed = _sb.confirmedLoadSignature;
     _sb.confirmedLoadSignature = null;
@@ -107,16 +102,9 @@ extension GameScoreboard on Game {
     _sb.deriveSides(config);
     _applyTeamNames(config);
 
-    // A field change mid-match would otherwise leave the new retained topic
-    // empty until the next event; a confirmed Load broadcasts via gameInit.
-    if (_applyVenueField(config) && inGame && !isConfirmedLoad) {
-      broadcastFullState();
-    }
-
     if (!inGame) {
       _applyScoreboardTiming();
       gameInit();
-      _maybeAutoConnectMqttOnMatchLoad();
     } else if (isConfirmedLoad) {
       // RAVF002: the dialog warned it replaces the match in progress.
       // gameInit before the order reset so the swap broadcasts zeroed scores.
@@ -124,7 +112,6 @@ extension GameScoreboard on Game {
       gameInit();
       setTeamToDefaultOrder();
       _sb.confirmedLoadClear = persistence.clearAndWait();
-      _maybeAutoConnectMqttOnMatchLoad();
     } else if (reArmed && currentStage == MatchStage.fullTime) {
       // The bound fixture surfaced after the resumed match already ended.
       _enterFullTimeResultReview();
@@ -189,13 +176,14 @@ extension GameScoreboard on Game {
   void endMatchEarly() {
     if (!canEndMatchEarly) return;
     final fromBreak = currentStage == MatchStage.halfTime;
+    final endedAtGameMs = _liveGameMs;
     stopTimer();
     _remainingTime = 0;
     // An administratively ended match "happened": Home's return-from-Settings
     // and the RAVF003 snapshot both key on inGame.
     inGame = true;
-    _completeMatchToFullTime(forceStop: fromBreak);
-    _broadcastStageAndTime();
+    _completeMatchToFullTime(
+        forceStop: fromBreak, endedAtGameMs: endedAtGameMs);
     _notify();
   }
 

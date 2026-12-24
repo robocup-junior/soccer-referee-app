@@ -8,8 +8,8 @@
 // arena on a real surface, and the single-tap preference → Home wiring (the
 // preference is set on Game directly, as the Settings toggle does; the
 // Settings screen itself is not driven here).
-// (BLE/MQTT hardware paths are intentionally NOT asserted here — those still
-// need a real device + module/broker.)
+// (BLE hardware paths are intentionally NOT asserted here — those still
+// need a real device + module.)
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -50,7 +50,8 @@ void main() {
 
   testWidgets('default mode: single tap is ignored, double tap scores',
       (tester) async {
-    SharedPreferences.setMockInitialValues({}); // singleTapEnabled defaults false
+    SharedPreferences.setMockInitialValues(
+        {}); // singleTapEnabled defaults false
     final game = Game();
     await tester.pumpWidget(MyApp(game: game));
     await tester.pumpAndSettle();

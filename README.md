@@ -36,25 +36,19 @@
   - BLE scan
   - QR code displayed on module OLED
 
-### 📡 MQTT Integration (Optional)
-- Publish live game data to an MQTT server
+### 📡 Live Events to the Scoreboard
+- A match opened from a scoreboard link sends live events to that scoreboard over an encrypted connection
 - Includes:
-  - Team names
-  - Scores
-  - Match time & phase
-  - Match stage (1st half, halftime, 2nd half, game over)
-- Customizable MQTT broker address and topic
-- Ideal for:
-  - Scoreboards
-  - Live streams
-  - Tournament dashboards
+  - Goals and score
+  - Game time, clock start and stop
+  - Robots off and on the field
+  - Match end
+- Events are saved on the phone and sent later if the network is down
+- Format: [`docs/ai/08_LIVE_EVENTS.md`](docs/ai/08_LIVE_EVENTS.md)
 
 ### 🌐 Tournament Match Preloading
 - Pull match info from web using match ID
-- Automatically sets:
-  - Team names
-  - Table number
-  - MQTT topic (for clean tournament routing)
+- Automatically sets the team names
 
 ---
 
@@ -75,7 +69,6 @@ Accessible via the settings menu:
 - Match and halftime duration
 - Penalty duration
 - Side switching
-- MQTT configuration
 - Match preload via web
 - Reset all modules / match state
 

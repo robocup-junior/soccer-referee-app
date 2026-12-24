@@ -3,6 +3,11 @@
 Tasks are ordered sequentially within each group. Complete PLAY tasks before BRIDGE tasks.
 Each task is designed to be small and independently verifiable.
 
+> **MQTT was removed from the app after these tasks were done.** Skip every step
+> below that names MQTT, `MqttService` or `lib/services/mqtt.dart`. For the service
+> pattern use `lib/services/ble_bridge_service.dart`; for data sent to the
+> scoreboard see `08_LIVE_EVENTS.md`.
+
 ---
 
 ## Group PLAY — Android 15 / Google Play Compliance
@@ -349,7 +354,7 @@ void main() {
 flutter test
 ```
 
-**Risks**: Low. Test isolation — Game constructor calls MqttService and MatchDataService which use SharedPreferences. In test environment, SharedPreferences must be initialized. May need `SharedPreferences.setMockInitialValues({})` setup.
+**Risks**: Low. Test isolation — Game constructor calls BleBridgeService and MatchDataService which use SharedPreferences. In test environment, SharedPreferences must be initialized. May need `SharedPreferences.setMockInitialValues({})` setup.
 
 **Rollback**: Revert `widget_test.dart`.
 
@@ -464,7 +469,7 @@ containing:
 - **Manual test status**: state whether you ran the kill/restart test on a device
   or emulator; if you could not, say so explicitly.
 - **Open questions / risks**: anything the reviewer should double-check.
-Keep it concise and factual. Do not include secrets (MQTT credentials, signing
+Keep it concise and factual. Do not include secrets (access tokens, signing
 keys). This file is how the reviewing agent verifies your work.
 
 ---
@@ -488,8 +493,7 @@ the file if they do not exist). Each task's section must contain:
   run; if it could not be run in the environment, say so explicitly.
 - **Open questions / risks**: anything the reviewer should double-check.
 
-Keep it concise and factual. Never paste secrets (MQTT credentials, signing keys,
-the default HiveMQ server/username from mqtt.dart). This file is how the reviewing
+Keep it concise and factual. Never paste secrets (access tokens, signing keys). This file is how the reviewing
 agent (Claude Code) verifies each step before it is committed. Do NOT mark a task
 done without its report section.
 
@@ -1165,7 +1169,7 @@ regression check with the bridge connected.
 - `docs/ai/01_PROJECT_MAP.md` — add `ble_bridge_service.dart` and
   `bridge_message.dart` to the file map / key classes table
 - `docs/ai/05_BLE_BRIDGE_FEATURE_PLAN.md` — mark iteration-1 items DONE; keep
-  iteration-2 items (timer sync, names, stage, events, full MQTT mirror) as TODO
+  iteration-2 items (timer sync, names, stage, events) as TODO
 
 **Regression check (REQUIRED, record result in the report)**:
 - With 10 robot modules connected AND the bridge connected and actively receiving

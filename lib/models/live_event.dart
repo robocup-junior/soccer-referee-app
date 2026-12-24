@@ -1,0 +1,159 @@
+import 'dart:convert';
+
+/// Data types of the live event format v1. The format itself, shared with the
+/// scoreboard, is described in docs/ai/08_LIVE_EVENTS.md.
+
+/// The `live_events` version this app speaks.
+const int kLiveEventsVersion = 1;
+
+String liveTimestamp(DateTime time) {
+  final utc = time.toUtc();
+  return DateTime.fromMillisecondsSinceEpoch(utc.millisecondsSinceEpoch,
+          isUtc: true)
+      .toIso8601String();
+}
+
+/// Match state as sent with every event (after it) and every heartbeat.
+class LiveState {
+  const LiveState({
+    required this.stage,
+    required this.gameMs,
+    required this.remainingMs,
+    required this.running,
+    required this.home,
+    required this.away,
+  });
+
+  static const fullTime = 'full_time';
+
+  final String stage;
+  final int gameMs;
+  final int remainingMs;
+  final bool running;
+  final int home;
+  final int away;
+
+  Map<String, dynamic> toJson() => {
+        'stage': stage,
+        'game_ms': gameMs,
+        'remaining_ms': remainingMs,
+        'running': running,
+        'home': home,
+        'away': away,
+      };
+}
+
+/// One recorded event. [body] is the payload without `key` until the event is
+/// signed; from then on [payload] holds the exact signed text.
+class LiveEvent {
+  LiveEvent({required this.id, required this.seq, required this.body});
+
+  final String id;
+  final int seq;
+  Map<String, dynamic>? body;
+  String? payload;
+  String? sig;
+
+  bool get isSigned => payload != null && sig != null;
+
+  Map<String, dynamic> toWire() => {'payload': payload, 'sig': sig};
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'seq': seq,
+        if (isSigned) ...toWire() else 'body': body,
+      };
+
+  factory LiveEvent.fromJson(Map<String, dynamic> json) => LiveEvent(
+        id: json['id'] as String,
+        seq: (json['seq'] as num).toInt(),
+        body: json['body'] as Map<String, dynamic>?,
+      )
+        ..payload = json['payload'] as String?
+        ..sig = json['sig'] as String?;
+}
+
+/// Why the scoreboard takes no more events for a run.
+enum LiveStopReason {
+  unauthorized,
+  closed,
+  archived,
+  invalid;
+
+  /// The stop reason for an HTTP status, or null when sending should go on.
+  static LiveStopReason? forStatus(int status) => switch (status) {
+        401 => unauthorized,
+        410 => closed,
+        423 => archived,
+        422 => invalid,
+        _ => null,
+      };
+
+  /// The stop reason for the `reason` of a socket error message.
+  static LiveStopReason? forReason(String? reason) =>
+      values.where((r) => r.name == reason).firstOrNull;
+}
+
+/// The scoreboard's answer for one event.
+class LiveEventResult {
+  const LiveEventResult({required this.id, required this.status, this.reason});
+
+  final String id;
+  final String status;
+  final String? reason;
+
+  bool get isDelivered => status == 'accepted' || status == 'duplicate';
+  bool get isRejected => status == 'rejected';
+
+  static LiveEventResult? tryParse(Object? json) => switch (json) {
+        {'id': final String id, 'status': final String status} =>
+          LiveEventResult(
+              id: id, status: status, reason: json['reason']?.toString()),
+        _ => null,
+      };
+}
+
+/// What to send next: up to 100 signed events of one run, or none for a
+/// heartbeat.
+class LiveBatch {
+  const LiveBatch({
+    required this.runId,
+    required this.baseUrl,
+    required this.token,
+    required this.key,
+    required this.clock,
+    required this.events,
+  });
+
+  static const maxEvents = 100;
+
+  final String runId;
+  final String baseUrl;
+  final String token;
+  final String key;
+
+  /// Current clock, null when [runId] is not the match open on this phone.
+  final LiveState? clock;
+  final List<LiveEvent> events;
+
+  String encode(DateTime sentAt) => jsonEncode({
+        'type': 'events',
+        'key': key,
+        'sent_at': liveTimestamp(sentAt),
+        'clock': clock == null ? null : {'run': runId, ...clock!.toJson()},
+        'events': [for (final e in events) e.toWire()],
+      });
+}
+
+/// Where the sender gets its batches and reports what became of them.
+abstract interface class LiveEventSource {
+  /// The next batch: the oldest run with signed waiting events, else a
+  /// heartbeat for a match in progress, else null (nothing to send).
+  LiveBatch? nextBatch({int limit = LiveBatch.maxEvents});
+
+  /// Settle events. Events without a result stay waiting.
+  void applyResults(String runId, List<LiveEventResult> results);
+
+  /// The scoreboard refuses this run; its events are kept but not sent.
+  void stopRun(String runId, LiveStopReason reason);
+}
