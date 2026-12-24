@@ -171,16 +171,24 @@ MatchSnapshot _snap({
   int? scoreboardVersion,
   String? scoreboardHomeTeamId,
   String? scoreboardAwayTeamId,
+  bool isTimeRunning = false,
+  DateTime? savedAt,
+  DateTime? clockStartedAt,
+  int? clockStartRemaining,
+  String? noShowScoringTeamId,
 }) {
   final teamA = TeamSnapshot(id: 'A', name: nameA, score: scoreA);
   final teamB = TeamSnapshot(id: 'B', name: nameB, score: scoreB);
   return MatchSnapshot(
     stage: stage,
     remainingTime: remainingTime,
-    isTimeRunning: false,
+    isTimeRunning: isTimeRunning,
     inGame: inGame,
     timerButtonText: 'START',
-    savedAtMs: 1000,
+    savedAtMs: savedAt?.millisecondsSinceEpoch ?? 1000,
+    clockStartedAtMs: clockStartedAt?.millisecondsSinceEpoch,
+    clockStartRemaining: clockStartRemaining,
+    noShowScoringTeamId: noShowScoringTeamId,
     isRefereeMatch: isRefereeMatch,
     scoreboardMatchCode: scoreboardMatchCode,
     scoreboardVersion: scoreboardVersion,
@@ -554,9 +562,206 @@ void main() {
     });
   });
 
-  group('resumePendingMatch', () {
-    testWidgets('freezes the clock at the persisted freeze point (firstHalf)',
+  group('a clock that ran when the app was closed', () {
+    setUp(() async {
+      await prefs.setInt('game_period_time', 600);
+      await prefs.setInt('game_halftime_duration', 300);
+    });
+
+    // Saved at 8:20 of a clock started at 10:00, [ago] seconds ago.
+    MatchSnapshot closed(int ago,
+            {String stage = 'firstHalf',
+            int from = 600,
+            int saved = 500,
+            int scoreB = 0,
+            String? noShow,
+            List<ModuleSnapshot> modules = const []}) =>
+        _snap(
+          stage: stage,
+          remainingTime: saved,
+          isTimeRunning: true,
+          clockStartedAt:
+              DateTime.now().subtract(Duration(milliseconds: ago * 1000 + 200)),
+          clockStartRemaining: from,
+          scoreB: scoreB,
+          noShowScoringTeamId: noShow,
+          modules: modules,
+        );
+
+    Future<Game> resume(WidgetTester tester, MatchSnapshot snapshot,
+        {bool clockRanOn = true}) async {
+      await persist(snapshot);
+      final game = Game();
+      await settleLoad(tester);
+      game.resumePendingMatch(clockRanOn: clockRanOn);
+      await tester.pump();
+      return game;
+    }
+
+    (MatchStage, int, bool) clock(Game game) =>
+        (game.currentStage, game.remainingTime, game.isTimeRunning);
+
+    for (final (name, stage, from, saved, ago, expected) in [
+      ('a half', 'firstHalf', 600, 500, 130, (MatchStage.firstHalf, 470, true)),
+      ('the break', 'halfTime', 300, 290, 90, (MatchStage.halfTime, 210, true)),
+      (
+        'over the end of the 1st half',
+        'firstHalf',
+        600,
+        500,
+        650,
+        (MatchStage.halfTime, 250, true)
+      ),
+      (
+        'over the break as well',
+        'firstHalf',
+        600,
+        500,
+        5000,
+        (MatchStage.secondHalf, 600, false)
+      ),
+      (
+        'over the end of the match',
+        'secondHalf',
+        600,
+        500,
+        5000,
+        (MatchStage.fullTime, 0, false)
+      ),
+    ]) {
+      testWidgets('ran on: $name', (tester) async {
+        final snapshot = closed(ago, stage: stage, from: from, saved: saved);
+        final game = await resume(tester, snapshot);
+        expect(clock(game), expected);
+        final read = game.savedClock(snapshot).readAt(DateTime.now());
+        expect((read.stage, read.remaining, read.running), expected,
+            reason: 'the dialog announces what a resume leads to');
+        game.stopTimer();
+        await tester.pump(const Duration(seconds: 1));
+        game.dispose();
+      });
+    }
+
+    testWidgets('its start is saved, and a second crash changes nothing',
         (tester) async {
+      final before = DateTime.now();
+      final first = Game();
+      await settleLoad(tester);
+      first.toggleTimer();
+      await tester.pump(const Duration(seconds: 7));
+      final saved = await waitForSavedSnapshot(
+          tester, (snapshot) => snapshot.remainingTime <= 595);
+      expect(saved.clockStartRemaining, 600);
+      expect(
+          DateTime.fromMillisecondsSinceEpoch(saved.clockStartedAtMs!)
+              .difference(before),
+          lessThan(const Duration(seconds: 5)));
+      first.stopTimer();
+      await tester.pump(const Duration(seconds: 1));
+      first.dispose();
+
+      final game = await resume(tester, closed(130));
+      game.persistence.flushNow();
+      await tester.pump();
+      final again = MatchStateStore(prefs).load()!;
+      expect(again.remainingTime, 470);
+      expect(
+          game
+              .savedClock(again)
+              .readAt(DateTime.now().add(const Duration(seconds: 60)))
+              .remaining,
+          410);
+      game.stopTimer();
+      game.dispose();
+    });
+
+    testWidgets('penalties ran on with it and never start a robot',
+        (tester) async {
+      final game = await resume(
+          tester,
+          closed(130, modules: [
+            _moduleSnap(id: 0, state: 'damage', lastState: 'play', penalty: 20),
+            _moduleSnap(id: 1, state: 'damage', lastState: 'play', penalty: 50),
+            _moduleSnap(id: 2, state: 'play', lastState: 'play'),
+          ]));
+      final modules = game.teams[0].modules;
+      expect([
+        for (final m in modules.take(3)) (m.state, m.penaltyTime)
+      ], [
+        (ModuleState.stop, 0),
+        (ModuleState.damage, 20),
+        (ModuleState.stop, 0),
+      ]);
+      await tester.pump(const Duration(seconds: 20));
+      expect(modules[1].state, ModuleState.stop);
+      game.stopTimer();
+      game.dispose();
+    });
+
+    testWidgets('no-show goals went on', (tester) async {
+      // Two of the 30 s steps (2:00 and 2:30) fall into the time closed.
+      final game = await resume(tester, closed(170, noShow: 'B', scoreB: 3));
+      expect(game.getScore('B'), 5);
+      await tester.pump(const Duration(seconds: 10));
+      expect(game.getScore('B'), 6);
+      game.stopTimer();
+      game.dispose();
+    });
+
+    testWidgets('a phone clock set back does not hold it up', (tester) async {
+      final game = await resume(tester, closed(-3600));
+      expect(clock(game), (MatchStage.firstHalf, 500, true));
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 1100)));
+      await tester.pump();
+      game.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      expect(game.remainingTime, 499);
+      game.stopTimer();
+      game.dispose();
+    });
+
+    testWidgets('a match saved by an older version counts from the last save',
+        (tester) async {
+      final game = await resume(
+          tester,
+          _snap(
+              remainingTime: 500,
+              isTimeRunning: true,
+              savedAt: DateTime.now()
+                  .subtract(const Duration(milliseconds: 20200))));
+      expect(clock(game), (MatchStage.firstHalf, 480, true));
+      game.stopTimer();
+      game.dispose();
+    });
+
+    testWidgets('play had stopped: back to where it was saved', (tester) async {
+      final game = await resume(
+          tester,
+          closed(5000, modules: [
+            _moduleSnap(id: 0, state: 'damage', lastState: 'stop', penalty: 20)
+          ]),
+          clockRanOn: false);
+      expect(clock(game), (MatchStage.firstHalf, 500, false));
+      expect(game.teams[0].modules[0].penaltyTime, 20);
+      game.dispose();
+    });
+
+    testWidgets('nothing overwrites it before the referee decided',
+        (tester) async {
+      final snapshot = closed(130);
+      await persist(snapshot);
+      final game = Game();
+      await settleLoad(tester);
+      game.persistence.markDirtyAndFlush();
+      game.didChangeAppLifecycleState(AppLifecycleState.paused);
+      await tester.pump();
+      expect(MatchStateStore(prefs).load()!.toJson(), snapshot.toJson());
+      game.dispose();
+    });
+  });
+
+  group('resumePendingMatch', () {
+    testWidgets('a stopped clock stays where it was', (tester) async {
       await persist(
           _snap(stage: 'firstHalf', remainingTime: 137, scoreA: 2, scoreB: 1));
       final game = Game();
@@ -565,8 +770,7 @@ void main() {
       game.resumePendingMatch();
       await tester.pump();
 
-      expect(game.remainingTime, 137,
-          reason: 'no dead-time subtraction on cold resume');
+      expect(game.remainingTime, 137);
       expect(game.isTimeRunning, isFalse);
       expect(game.currentStage, MatchStage.firstHalf);
       expect(game.getScore('A'), 2);
@@ -633,7 +837,11 @@ void main() {
 
     testWidgets('half-time resume keeps the break clock running (not skipped)',
         (tester) async {
-      await persist(_snap(stage: 'halfTime', remainingTime: 90));
+      await persist(_snap(
+          stage: 'halfTime',
+          remainingTime: 90,
+          isTimeRunning: true,
+          savedAt: DateTime.now()));
       final game = Game();
       await settleLoad(tester);
 
@@ -642,7 +850,7 @@ void main() {
 
       expect(game.currentStage, MatchStage.halfTime);
       expect(game.isTimeRunning, isTrue,
-          reason: 'break resumes running, not frozen/auto-skipped');
+          reason: 'the break runs on, it is not skipped');
       expect(game.timerButtonText, 'SKIP');
       expect(game.remainingTime, 90);
 
@@ -658,6 +866,8 @@ void main() {
       await persist(_snap(
         stage: 'halfTime',
         remainingTime: 60,
+        isTimeRunning: true,
+        savedAt: DateTime.now(),
         modules: [
           _moduleSnap(id: 0, state: 'damage', lastState: 'damage', penalty: 5),
         ],

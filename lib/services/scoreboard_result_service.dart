@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:app_links/app_links.dart';
 import 'package:flutter/foundation.dart';
@@ -41,6 +42,7 @@ class ScoreboardResultService with ChangeNotifier {
   static const _maxSubmissionRetries = 5;
   // Below _retryInterval so a hung request releases the lock before the tick.
   static const _requestTimeout = Duration(seconds: 15);
+  static const _maxResponseBytes = 1 << 20;
 
   ScoreboardResultService({http.Client? httpClient})
       : _httpClient = httpClient ?? http.Client(),
@@ -301,10 +303,9 @@ class ScoreboardResultService with ChangeNotifier {
   Future<({ScoreboardMatchConfig? config, String status})> _requestMatchConfig(
       String token, Uri base) async {
     try {
-      final response = await _httpClient.get(
-        base.replace(path: '/api/v1/soccer/match/'),
-        headers: {'Authorization': 'Bearer $token'},
-      ).timeout(_requestTimeout);
+      final response = await _getBounded(
+          base.replace(path: '/api/v1/soccer/match/'),
+          {'Authorization': 'Bearer $token'}).timeout(_requestTimeout);
       return switch (response.statusCode) {
         200 => switch (jsonDecode(response.body)) {
             final Map<String, dynamic> json => (
@@ -320,6 +321,23 @@ class ScoreboardResultService with ChangeNotifier {
       debugPrint('ScoreboardResultService: match load failed: $e');
       return (config: null, status: 'Load failed (net)');
     }
+  }
+
+  /// A link can name any server, and its answer is read before the referee
+  /// confirms the switch: never buffer more than [_maxResponseBytes] of it.
+  Future<http.Response> _getBounded(
+      Uri url, Map<String, String> headers) async {
+    final request = http.Request('GET', url)..headers.addAll(headers);
+    final response = await _httpClient.send(request);
+    final bytes = BytesBuilder(copy: false);
+    await for (final chunk in response.stream) {
+      bytes.add(chunk);
+      if (bytes.length > _maxResponseBytes) {
+        throw const FormatException('Response too large');
+      }
+    }
+    return http.Response.bytes(bytes.takeBytes(), response.statusCode,
+        headers: response.headers);
   }
 
   Future<void> refreshMatchConfig() async {

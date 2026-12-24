@@ -25,12 +25,7 @@ extension GameLive on Game {
         MatchStage.fullTime => 2 * periodTime,
       };
 
-  static String _liveStage(MatchStage stage) => switch (stage) {
-        MatchStage.firstHalf => 'first_half',
-        MatchStage.halfTime => 'half_time',
-        MatchStage.secondHalf => 'second_half',
-        MatchStage.fullTime => LiveState.fullTime,
-      };
+  static String _liveStage(MatchStage stage) => LiveState.stages[stage.index];
 
   LiveState? _liveClock() {
     final config = _liveConfig;
@@ -138,15 +133,19 @@ extension GameLive on Game {
             ? _robotsOut.add(module.moduleId)
             : _robotsOut.remove(module.moduleId);
         if (!changed) continue;
-        _recordLive(out ? 'robot_out' : 'robot_in',
-            {'side': _liveSide(team), 'robot': i + 1});
+        _recordLive(out ? 'robot_out' : 'robot_in', {
+          'side': _liveSide(team),
+          'robot': i + 1,
+          if (out) 'penalty_ms': module.penaltyTime * 1000,
+        });
       }
     }
   }
 
   /// Continue the saved run of a resumed match. Its penalised robots are
-  /// already known to the scoreboard.
-  void _resumeLiveRun(MatchSnapshot snapshot) {
+  /// already known to the scoreboard. [clockStopped]: the clock last reported
+  /// as running no longer is.
+  void _resumeLiveRun(MatchSnapshot snapshot, {bool clockStopped = false}) {
     _robotsOut
       ..clear()
       ..addAll([
@@ -156,8 +155,98 @@ extension GameLive on Game {
     if (!liveEvents.resumeRun(snapshot.liveRunId)) return;
     if (currentStage == MatchStage.fullTime) {
       _gameMsAtEnd = liveEvents.lastGameMs;
-    } else if (snapshot.isTimeRunning && _inPlayHalf) {
+    } else if (clockStopped) {
       _recordLive('clock_stop');
     }
+  }
+
+  /// The match in progress that the scoreboard knows of at [config]'s fixture,
+  /// unless it is the one on this screen.
+  LiveMatch? matchToContinue(ScoreboardMatchConfig config) {
+    final live = config.live;
+    return live != null &&
+            config.liveEvents >= kLiveEventsVersion &&
+            live.run != liveEvents.currentRunId
+        ? live
+        : null;
+  }
+
+  ClockReading liveClock(LiveMatch live) {
+    final stage = MatchStage.values[LiveState.stages.indexOf(live.state.stage)];
+    return ClockReading(
+      stage: stage,
+      remaining: (live.state.remainingMs / 1000).ceil().clamp(
+          0,
+          stage == MatchStage.halfTime
+              ? Game._scoreboardBreak
+              : Game._scoreboardHalf),
+      at: live.at,
+      running: live.state.running,
+      half: Game._scoreboardHalf,
+      halfTime: Game._scoreboardBreak,
+    );
+  }
+
+  /// Take over the confirmed fixture's match where another phone, or an
+  /// earlier run of this one, left it. Robots stay STOPPED.
+  void _continueLiveMatch(LiveMatch live, {required bool clockRanOn}) {
+    final config = _liveConfig;
+    if (config == null) return;
+    final clock = liveClock(live);
+    final runs = clock.running && (clockRanOn || !clock.inHalf);
+    _applyScoreboardTiming();
+    gameInit();
+    final robotsOut = <LiveRobotOut>[];
+    _robotEventsHeld = true;
+    persistence.suppress(() {
+      currentStage = clock.stage;
+      inGame = true;
+      _remainingTime = clock.remaining;
+      final (homeId, awayId) = _sideTeamIds(config);
+      _teamById(homeId)!.score = live.state.home;
+      _teamById(awayId)!.score = live.state.away;
+      for (final robot in live.robotsOut) {
+        final module = _teamById(robot.side == 'home' ? homeId : awayId)!
+            .modules[robot.robot - 1];
+        final penaltyMs = robot.penaltyMs ?? penaltyTime * 1000;
+        final left =
+            ((penaltyMs - (live.state.gameMs - robot.gameMs)) / 1000).ceil();
+        if (!module.isEnabled || left <= 0) continue;
+        module.penalty(left);
+        _robotsOut.add(module.moduleId);
+        robotsOut.add(LiveRobotOut(
+            side: robot.side,
+            robot: robot.robot,
+            gameMs: robot.gameMs,
+            penaltyMs: penaltyMs));
+      }
+      if (runs) _startClockFrom(clock);
+      if (currentStage == MatchStage.fullTime) {
+        _gameMsAtEnd = live.state.gameMs;
+      }
+      broadcastScore();
+    });
+    _robotEventsHeld = false;
+
+    if (runs) _replayNow = clock.at;
+    _recordLive('takeover', {
+      'from_key': live.key,
+      'from_run': live.run,
+      'from_seq': live.seq,
+      'robots_out': [for (final r in robotsOut) r.toJson()],
+    });
+    _replayNow = null;
+    if (clock.stage == MatchStage.fullTime) {
+      _enterFullTimeResultReview();
+      _persistOrClearAtFullTime();
+    } else {
+      runs ? _catchUpClock() : persistence.flushNow();
+      // The other phone may have switched the sides for the second half.
+      if (clock.stage != MatchStage.firstHalf &&
+          currentStage != MatchStage.fullTime) {
+        onRequestSwitchTeamOrderDialog?.call();
+      }
+    }
+    _notify();
   }
 }

@@ -26,6 +26,9 @@ class LiveState {
 
   static const fullTime = 'full_time';
 
+  /// In the order of `MatchStage`.
+  static const stages = ['first_half', 'half_time', 'second_half', fullTime];
+
   final String stage;
   final int gameMs;
   final int remainingMs;
@@ -41,6 +44,115 @@ class LiveState {
         'home': home,
         'away': away,
       };
+}
+
+/// A robot off the field: [gameMs] is the play time it was taken off at.
+class LiveRobotOut {
+  const LiveRobotOut({
+    required this.side,
+    required this.robot,
+    required this.gameMs,
+    required this.penaltyMs,
+  });
+
+  final String side;
+  final int robot;
+  final int gameMs;
+
+  /// Null when the scoreboard does not know the length of the penalty.
+  final int? penaltyMs;
+
+  static LiveRobotOut? _tryParse(Object? json) => switch (json) {
+        {
+          'side': final String side,
+          'robot': final int robot && >= 1 && <= 5,
+          'game_ms': final int gameMs && >= 0,
+          'penalty_ms': final int? penaltyMs,
+        }
+            when side == 'home' || side == 'away' =>
+          LiveRobotOut(
+              side: side, robot: robot, gameMs: gameMs, penaltyMs: penaltyMs),
+        _ => null,
+      };
+
+  Map<String, dynamic> toJson() => {
+        'side': side,
+        'robot': robot,
+        'game_ms': gameMs,
+        'penalty_ms': penaltyMs,
+      };
+}
+
+/// The match in progress at a fixture as the scoreboard knows it, so that
+/// another phone can continue it (`live` in `GET match/`).
+class LiveMatch {
+  const LiveMatch._({
+    required this.key,
+    required this.run,
+    required this.seq,
+    required this.state,
+    required this.at,
+    required this.lastSeenAt,
+    required this.robotsOut,
+  });
+
+  // A team score has to fit the modules' one-byte field and two digits.
+  static const _maxScore = 99;
+  static const _maxAgeMs = Duration.millisecondsPerDay;
+
+  final String key;
+  final String run;
+  final int seq;
+  final LiveState state;
+
+  /// When [state] was true.
+  final DateTime at;
+
+  /// When the scoreboard last heard from the phone.
+  final DateTime lastSeenAt;
+  final List<LiveRobotOut> robotsOut;
+
+  /// Null for anything but a complete object: a match is never continued from
+  /// half of its state. [receivedAt] is what the ages in it count from.
+  static LiveMatch? tryParse(Object? json, DateTime receivedAt) {
+    if (json
+        case {
+          'key': final String key,
+          'run': final String run,
+          'seq': final int seq && >= 1,
+          'stage': final String stage,
+          'game_ms': final int gameMs && >= 0,
+          'remaining_ms': final int remainingMs && >= 0,
+          'running': final bool running,
+          'home': final int home && >= 0 && <= _maxScore,
+          'away': final int away && >= 0 && <= _maxScore,
+          'age_ms': final int ageMs && >= 0,
+          'last_seen_ms': final int lastSeenMs && >= 0,
+          'robots_out': final List<Object?> robots,
+        } when LiveState.stages.contains(stage)) {
+      final robotsOut =
+          robots.map(LiveRobotOut._tryParse).nonNulls.toList(growable: false);
+      if (robotsOut.length != robots.length) return null;
+      DateTime before(int ms) =>
+          receivedAt.subtract(Duration(milliseconds: ms.clamp(0, _maxAgeMs)));
+      return LiveMatch._(
+        key: key,
+        run: run,
+        seq: seq,
+        state: LiveState(
+            stage: stage,
+            gameMs: gameMs,
+            remainingMs: remainingMs,
+            running: running,
+            home: home,
+            away: away),
+        at: before(ageMs),
+        lastSeenAt: before(lastSeenMs),
+        robotsOut: robotsOut,
+      );
+    }
+    return null;
+  }
 }
 
 /// One recorded event. [body] is the payload without `key` until the event is

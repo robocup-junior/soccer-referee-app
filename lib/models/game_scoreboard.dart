@@ -46,7 +46,12 @@ extension GameScoreboard on Game {
   /// Confirm the staged deep link (Home's Load button). Marks the resulting
   /// apply as a USER-CONFIRMED Load, which resets a match in progress
   /// (RAVF002); the reset's snapshot clear is awaited before returning.
-  Future<void> confirmScoreboardMatch({String? expectedSignature}) async {
+  /// [takeOver] is then continued instead of starting at 0:0; [clockRanOn] as
+  /// in [resumePendingMatch].
+  Future<void> confirmScoreboardMatch(
+      {String? expectedSignature,
+      LiveMatch? takeOver,
+      bool clockRanOn = true}) async {
     final pending = scoreboardResultService.pendingMatchConfig?.signature;
     final armed = pending != null &&
         (expectedSignature == null || expectedSignature == pending);
@@ -59,6 +64,11 @@ extension GameScoreboard on Game {
           expectedSignature: expectedSignature);
       final clear = _sb.confirmedLoadClear;
       if (clear != null) await clear;
+      if (takeOver != null &&
+          armed &&
+          scoreboardResultService.matchConfig?.signature == pending) {
+        _continueLiveMatch(takeOver, clockRanOn: clockRanOn);
+      }
     } finally {
       _sb.confirmedLoadSignature = null;
       _sb.confirmedLoadClear = null;

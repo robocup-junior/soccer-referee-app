@@ -14,6 +14,27 @@ Only matches opened from a scoreboard link send live events. The confirmed resul
 
 `GET /api/v1/soccer/match/` returns `"live_events": 1` when the server accepts events in this format. If the field is missing in a 200, live events are off: the app records and sends nothing. The app keeps the value with the match. A 401 on this request means that the link expired, not that live events are off, and the app does not ask again before it sends waiting events.
 
+### Match in progress
+
+The same reply has `live`, the match in progress as the server knows it from the events, so that another phone can continue it:
+
+```json
+"live": {
+  "key": "<public key of the phone>", "run": "<uuid>", "seq": 7,
+  "stage": "first_half", "game_ms": 200000, "remaining_ms": 400000,
+  "running": true, "home": 2, "away": 1,
+  "age_ms": 1200, "last_seen_ms": 900,
+  "robots_out": [{"side": "away", "robot": 2, "game_ms": 180000, "penalty_ms": 60000}]
+}
+```
+
+- `live` is `null` when the match has a result, when no run exists, or when the state does not come from a phone.
+- `age_ms` is how long ago the state was true and `last_seen_ms` how long ago the server heard from the phone, both by the server's clock. The phones' clocks need not agree. With `running` true, `remaining_ms - age_ms` is left now, never less than 0.
+- `game_ms` of a robot is the play time it was taken off at. `penalty_ms` is `null` when the length of the penalty is unknown; the app then uses its own setting. `robots_out` is empty at full time.
+- The app ignores a `live` that is incomplete or out of range.
+
+### Servers
+
 The link names the server: `rcjrefmate://r/<token>?base_url=<percent-encoded http(s) origin>`. Without `base_url` it is `https://scoreboard.junior.robocup.org`. Events and results always go to the server of the link they belong to. The same reply may carry `tournament_name` (string). The app shows it and asks the referee before it switches to another server or tournament.
 
 ## Endpoints
@@ -64,25 +85,34 @@ While `running` is true the server may count `remaining_ms` down. It may count `
 | `type` | `data` | When |
 |---|---|---|
 | `clock_start` | `{}` | the referee starts the clock in a half |
-| `clock_stop` | `{}` | the clock stops in a half. Also sent when a match is resumed after the app was closed with a running clock: it continues from the saved time, stopped. |
+| `clock_stop` | `{}` | the clock stops in a half. Also sent when a match is resumed after the app was closed and the referee says that play had stopped: it continues from the saved time. |
 | `clock_set` | `{"from_game_ms", "from_remaining_ms"}` | the referee corrects the time |
 | `stage_change` | `{"from"}` | half-time or second half. The break starts with `running: true` and has no `clock_start`. The second half starts stopped and a `clock_start` follows. |
 | `goal` | `{"side": "home"\|"away", "automatic"}` | `automatic` is true for no-show penalty goals |
 | `goal_removed` | `{"side", "goal_id"}` | the referee lowers a score. `goal_id` is the `id` of that team's latest `goal` not yet removed, or `null`. When the referee resolves a possible double goal it is the goal they chose, which may be the earlier one. The server lowers nothing itself; `home` and `away` are the score. |
 | `goals_confirmed` | `{"goal_ids": ["<earlier goal id>", "<later goal id>"]}` | the referee says that both goals of a possible double goal count. Score and clock stay as they are. |
-| `robot_out` | `{"side", "robot": 1-5}` | a robot is taken off the field for the penalty time |
+| `robot_out` | `{"side", "robot": 1-5, "penalty_ms"}` | a robot is taken off the field for the penalty time. `penalty_ms` is its length and optional. |
 | `robot_in` | `{"side", "robot": 1-5}` | its penalty time ends or is cleared |
+| `takeover` | `{"from_key", "from_run", "from_seq", "robots_out"}` | the first event (`seq` 1) of a run that continues the match in progress of `live`. `robots_out` has the form it has there, with the robots still off the field. State and `at` are those of `live` when the clock was running; with a stopped clock `at` is the moment of the takeover. |
 | `match_end` | `{"reason": "time"\|"ended_early"}` | full time. Sent instead of a `stage_change`. No robot counts as off the field afterwards, and no `robot_in` is sent for it. |
 
 An unknown `type` or `stage` is a `bad_event`. New ones need a higher `live_events` version.
 
 ### Runs
 
-A run is one playing of the match on one phone. It is created with its first event. REPEAT, loading the match again and starting no-show penalty goals begin a new run. Closing the app and choosing "Resume" continues the same run and `seq`.
+A run is one playing of the match on one phone. It is created with its first event. REPEAT, loading the match again and starting no-show penalty goals begin a new run. Closing the app and choosing "Resume" continues the same run and `seq`. What the clock did meanwhile (half-time, penalties that ended, no-show goals) is sent with the time at which it happened.
 
 The app sends runs in the order in which they were created, and all waiting events of an older run before the first event of a newer one. The server treats the run it saw first most recently as the current one.
 
-Two phones scoring the same match separately is not covered here.
+### Continuing on another phone
+
+When a link is opened and `live` is not `null`, the app shows score, clock and when the server last heard from the phone, and asks the referee whether to continue. "Continue" loads the match with that state and starts a new run with a `takeover`. "Start at 0:0" loads it as a new match without one. The app offers the same for an earlier run of its own that is no longer on its screen. After a takeover the robots are stopped until the referee starts them.
+
+- Events that the first phone delivers later are kept but do not change the match in progress, because its run is no longer the current one. A goal it did not deliver before the takeover is missing on the second phone, and the referee has to add it.
+- A `goal_removed` for a goal of the earlier run has `goal_id: null`. Possible double goals of the earlier run are not asked about on the second phone.
+- No-show penalty goals do not go on by themselves on the second phone.
+
+Two phones scoring the same match at the same time is not covered here.
 
 ### Possible double goals
 

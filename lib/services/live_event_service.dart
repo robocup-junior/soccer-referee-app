@@ -127,6 +127,9 @@ class LiveEventService with ChangeNotifier implements LiveEventSource {
 
   String? get currentRunId => _current?.id;
 
+  /// This phone's name in the live events; null until it was read or made.
+  String? get phoneKey => _identity.publicKey;
+
   /// Game time of the last event of the current run.
   int? get lastGameMs => _current?.lastGameMs;
 

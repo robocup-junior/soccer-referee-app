@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:rcj_scoreboard/models/scoreboard_result.dart';
 import 'package:rcj_scoreboard/services/referee_link.dart';
 import 'package:rcj_scoreboard/services/scoreboard_result_service.dart';
@@ -596,6 +597,26 @@ void main() {
       expect(service.matchConfig?.matchCode, 'M-PENDING');
       expect(service.hasToken, isTrue);
       expect(service.statusMessage, 'Match loaded');
+    });
+
+    test('an endless answer of a linked server is not read to its end',
+        () async {
+      var sent = 0;
+      Stream<List<int>> endless() async* {
+        while (sent < 100) {
+          sent++;
+          yield List.filled(1 << 18, 0x20);
+        }
+      }
+
+      final service = ScoreboardResultService(
+          httpClient: MockClient.streaming(
+              (_, __) async => http.StreamedResponse(endless(), 200)));
+      await service.handleDeepLink(Uri.parse(
+          'rcjrefmate://r/a.b?base_url=http%3A%2F%2F127.0.0.1%3A8080'));
+      expect(service.pendingMatchConfig, isNull);
+      expect(service.statusMessage, contains('net'));
+      expect(sent, lessThan(10));
     });
 
     test('cancelPendingMatch preserves committed match', () {

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
 import 'package:rcj_scoreboard/models/bridge_message.dart';
@@ -77,10 +78,10 @@ class Game with ChangeNotifier, WidgetsBindingObserver {
   bool isTimeRunning = false;
   int _remainingTime = 0;
   Timer? _timer;
-  // Wall-clock anchor for the background catch-up in didChangeAppLifecycleState.
+  // Wall-clock anchor for the catch-up after the app was suspended or closed.
   DateTime? _runClockStartedAt;
   int? _runClockStartRemainingTime;
-  // True while the resume catch-up replays missed ticks in one burst (no
+  // True while _catchUpClock replays missed ticks in one burst (no
   // per-tick vibration / heartbeat).
   bool _replaying = false;
   // The time a replayed tick stands for; null while the clock runs live.
@@ -202,6 +203,8 @@ class Game with ChangeNotifier, WidgetsBindingObserver {
     if (snapshot != null && snapshot.inGame) {
       if (_stageFromName(snapshot.stage) != MatchStage.fullTime) {
         _pendingResume = snapshot;
+        // The fixture itself may load only after the match was resumed.
+        if (snapshot.isRefereeMatch) _applyScoreboardTiming();
         _maybeFireResumePrompt();
       } else if (snapshot.isRefereeMatch &&
           (snapshot.scoreboardMatchCode?.isNotEmpty ?? false)) {
@@ -335,9 +338,9 @@ class Game with ChangeNotifier, WidgetsBindingObserver {
       _checkGameTimerVibration();
       if (!_noShowActive) notifyAllModulesTimer();
       _recordRobotChanges();
-      // ~5 s heartbeat for the clock freeze point (skipped during replay).
-      if (!_replaying && _remainingTime % 5 == 0) persistence.flushNow();
       _maybeAwardNoShowPenaltyGoal();
+      // ~5 s heartbeat for the penalties (skipped during replay).
+      if (!_replaying && _remainingTime % 5 == 0) persistence.flushNow();
     }
 
     if (_remainingTime <= 0) {
@@ -611,14 +614,25 @@ class Game with ChangeNotifier, WidgetsBindingObserver {
     }
     if (state != AppLifecycleState.resumed) return;
     NotificationService.cancelAll();
+    _catchUpClock();
+  }
+
+  /// Run the clock for the seconds it missed while the app was suspended or
+  /// closed, each at the time it stands for.
+  void _catchUpClock() {
     final anchor = _runClockStartedAt;
     final anchorRemaining = _runClockStartRemainingTime;
     if (anchor == null || anchorRemaining == null) return;
 
-    final elapsed = DateTime.now().difference(anchor).inSeconds;
+    final now = DateTime.now();
     final alreadyApplied =
         (anchorRemaining - _remainingTime).clamp(0, anchorRemaining);
-    final ticks = (elapsed - alreadyApplied).clamp(0, _maxResumeCatchUpTicks());
+    final missed = now.difference(anchor).inSeconds - alreadyApplied;
+    if (missed < 0) {
+      // The phone's clock was set back.
+      _runClockStartedAt = now.subtract(Duration(seconds: alreadyApplied));
+    }
+    final ticks = missed.clamp(0, _maxResumeCatchUpTicks());
     _replaying = true;
     for (var i = 1; i <= ticks && isTimeRunning; i++) {
       _replayNow = anchor.add(Duration(seconds: alreadyApplied + i));

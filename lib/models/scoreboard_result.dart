@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:rcj_scoreboard/models/live_event.dart';
+
 enum ResultSubmissionState { pending, submitted, conflict, failed }
 
 /// Per-robot soft inspection status for the day. [missing] and [unknown]
@@ -107,6 +109,7 @@ class ScoreboardMatchConfig {
     this.awayInspectionRobots = const [],
     this.liveEvents = 0,
     this.tournamentName = '',
+    this.live,
   });
 
   final String matchCode;
@@ -133,6 +136,10 @@ class ScoreboardMatchConfig {
   /// Empty when the server does not name the tournament.
   final String tournamentName;
 
+  /// The match in progress when this was loaded. Not saved with the fixture:
+  /// it is only good for the moment it was asked for.
+  final LiveMatch? live;
+
   ScoreboardMatchConfig copyWith({
     String? homeTeamName,
     String? awayTeamName,
@@ -157,6 +164,7 @@ class ScoreboardMatchConfig {
         awayInspectionRobots: awayInspectionRobots,
         liveEvents: liveEvents,
         tournamentName: tournamentName,
+        live: live,
       );
 
   factory ScoreboardMatchConfig.fromJson(Map<String, dynamic> json) {
@@ -211,6 +219,7 @@ class ScoreboardMatchConfig {
           _rows(json['away_inspection_robots'], InspectionRobot.fromJson),
       liveEvents: switch (json['live_events']) { final int v => v, _ => 0 },
       tournamentName: (json['tournament_name']?.toString() ?? '').trim(),
+      live: LiveMatch.tryParse(json['live'], DateTime.now()),
     );
   }
 

@@ -65,7 +65,7 @@ List<String> _types(List<_Json> events) =>
 
 final _baseUri = Uri.parse('https://scores.example');
 
-Map<String, dynamic> _config({int? liveEvents = 1}) => {
+Map<String, dynamic> _config({int? liveEvents = 1, _Json? live}) => {
       'match_code': 'M1',
       'home_team': 'Home',
       'away_team': 'Away',
@@ -77,6 +77,26 @@ Map<String, dynamic> _config({int? liveEvents = 1}) => {
       'version': 1,
       'status': 'SCHEDULED',
       if (liveEvents != null) 'live_events': liveEvents,
+      if (live != null) 'live': live,
+    };
+
+/// 3:20 into the 1st half, 2:1 for the home team, one robot out.
+_Json _live([_Json changes = const {}]) => {
+      'key': 'other',
+      'run': 'run-1',
+      'seq': 7,
+      'stage': 'first_half',
+      'game_ms': 200000,
+      'remaining_ms': 400000,
+      'running': true,
+      'home': 2,
+      'away': 1,
+      'age_ms': 0,
+      'last_seen_ms': 1000,
+      'robots_out': [
+        {'side': 'away', 'robot': 2, 'game_ms': 180000, 'penalty_ms': 60000}
+      ],
+      ...changes,
     };
 
 Future<Game> _game(WidgetTester tester,
@@ -402,7 +422,8 @@ void main() {
       final events = _take(game.liveEvents);
       expect(_types(events),
           ['clock_start', 'robot_out', 'robot_in', 'clock_stop']);
-      expect(events[1]['data'], {'side': 'away', 'robot': 2});
+      expect(
+          events[1]['data'], {'side': 'away', 'robot': 2, 'penalty_ms': 5000});
       expect(events[2]['data'], {'side': 'away', 'robot': 2});
       await tester.pump(const Duration(seconds: 1));
     });
@@ -496,36 +517,232 @@ void main() {
       expect(events[1]['data'], {'side': 'away', 'automatic': true});
     });
 
-    testWidgets(
-        'Resume after the app was closed: same run, clock_stop, no '
-        'second robot_out', (tester) async {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('scoreboard_match_config', jsonEncode(_config()));
-      await prefs.setString('scoreboard_token', 'token');
-      await prefs.setString('scoreboard_base_url', '$_baseUri');
-      final closed = Game(liveEvents: _service());
-      await _settle(tester);
-      closed.toggleTimer();
-      closed.teams[0].modules[0].penalty(60);
-      await tester.pump(const Duration(seconds: 6));
-      closed.persistence.flushNow();
-      await _settle(tester);
-      final before = _take(closed.liveEvents, answer: false);
-      closed.dispose();
-      await tester.pump(const Duration(seconds: 1));
+    for (final clockRanOn in [true, false]) {
+      testWidgets(
+          'Resume after the app was closed: same run, no second robot_out, '
+          '${clockRanOn ? 'clock runs on' : 'clock_stop'}', (tester) async {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('scoreboard_match_config', jsonEncode(_config()));
+        await prefs.setString('scoreboard_token', 'token');
+        await prefs.setString('scoreboard_base_url', '$_baseUri');
+        final closed = Game(liveEvents: _service());
+        await _settle(tester);
+        closed.toggleTimer();
+        closed.teams[0].modules[0].penalty(60);
+        await tester.pump(const Duration(seconds: 6));
+        closed.persistence.flushNow();
+        await _settle(tester);
+        final before = _take(closed.liveEvents, answer: false);
+        closed.dispose();
+        await tester.pump(const Duration(seconds: 1));
 
-      final game = Game(liveEvents: _service());
-      addTearDown(game.dispose);
-      await _settle(tester);
-      game.resumePendingMatch();
-      await _settle(tester);
-      final events = _take(game.liveEvents);
-      expect(_types(events), ['clock_start', 'robot_out', 'clock_stop']);
-      expect({for (final e in events) e['run']}, {before.first['run']});
-      expect([for (final e in events) e['seq']], [1, 2, 3]);
-      expect(events.last['running'], isFalse);
-      expect(events.last['game_ms'], greaterThanOrEqualTo(1000));
-      await tester.pump(const Duration(seconds: 1));
+        final game = Game(liveEvents: _service());
+        addTearDown(game.dispose);
+        await _settle(tester);
+        game.resumePendingMatch(clockRanOn: clockRanOn);
+        await _settle(tester);
+        final events = _take(game.liveEvents);
+        expect(_types(events),
+            ['clock_start', 'robot_out', if (!clockRanOn) 'clock_stop']);
+        expect({for (final e in events) e['run']}, {before.first['run']});
+        expect([for (final e in events) e['seq']], [1, 2, if (!clockRanOn) 3]);
+        expect(events.last['running'], clockRanOn);
+        if (clockRanOn) game.toggleTimer();
+        await tester.pump(const Duration(seconds: 1));
+      });
+    }
+
+    group('takeover', () {
+      Future<Game> takeOver(WidgetTester tester, _Json changes,
+          {bool clockRanOn = true}) async {
+        final game = Game(liveEvents: _service());
+        await _settle(tester);
+        final config =
+            ScoreboardMatchConfig.fromJson(_config(live: _live(changes)));
+        game.scoreboardResultService.debugApplyPendingMatchConfig(config,
+            token: 'token', baseUri: _baseUri);
+        final live = game.matchToContinue(config)!;
+        await game.confirmScoreboardMatch(
+            expectedSignature: config.signature,
+            takeOver: live,
+            clockRanOn: clockRanOn);
+        await _settle(tester);
+        return game;
+      }
+
+      (MatchStage, int, bool, int, int) state(Game game) => (
+            game.currentStage,
+            game.remainingTime,
+            game.isTimeRunning,
+            game.teams[0].score,
+            game.teams[1].score
+          );
+
+      Future<void> close(WidgetTester tester, Game game) async {
+        await tester.pump(const Duration(seconds: 1));
+        game.dispose();
+        await tester.pump(const Duration(seconds: 5));
+      }
+
+      testWidgets('a running half goes on, robots stay stopped',
+          (tester) async {
+        final start = DateTime.now();
+        final game = await takeOver(tester, {'age_ms': 30200});
+        expect(state(game), (MatchStage.firstHalf, 370, true, 2, 1));
+        expect([
+          for (final team in game.teams)
+            for (final m in team.modules)
+              if (m.state != ModuleState.stop) (m.moduleId, m.penaltyTime)
+        ], [
+          (game.teams[1].modules[1].moduleId, 10)
+        ]);
+
+        await tester.pump(const Duration(seconds: 11));
+        game.toggleTimer();
+        await _settle(tester);
+        final events = _take(game.liveEvents);
+        expect(_types(events), ['takeover', 'robot_in', 'clock_stop']);
+        final first = events.first;
+        expect(first['data'], {
+          'from_key': 'other',
+          'from_run': 'run-1',
+          'from_seq': 7,
+          'robots_out': [
+            {'side': 'away', 'robot': 2, 'game_ms': 180000, 'penalty_ms': 60000}
+          ]
+        });
+        expect((first['seq'], first['game_ms'], first['remaining_ms']),
+            (1, 200000, 400000));
+        expect((first['running'], first['home'], first['away']), (true, 2, 1));
+        expect(
+            start
+                .difference(DateTime.parse(first['at'] as String))
+                .inMilliseconds,
+            closeTo(30200, 1000));
+        await close(tester, game);
+      });
+
+      testWidgets('a stopped clock stays stopped; a penalty without a length',
+          (tester) async {
+        final game = await takeOver(tester, {
+          'running': false,
+          'age_ms': 90000,
+          'robots_out': [
+            {'side': 'home', 'robot': 1, 'game_ms': 190000, 'penalty_ms': null}
+          ]
+        });
+        expect(state(game), (MatchStage.firstHalf, 400, false, 2, 1));
+        expect(game.teams[0].modules[0].penaltyTime, game.penaltyTime - 10);
+        final first = _take(game.liveEvents).single;
+        expect(first['data']['robots_out'].single['penalty_ms'],
+            game.penaltyTime * 1000);
+        await close(tester, game);
+      });
+
+      testWidgets('over the end of the half, or back to it', (tester) async {
+        var game = await takeOver(tester, {'age_ms': 450200});
+        expect(state(game), (MatchStage.halfTime, 250, true, 2, 1));
+        final events = _take(game.liveEvents);
+        expect(_types(events), ['takeover', 'robot_in', 'stage_change']);
+        expect(events.first['stage'], 'first_half');
+        await close(tester, game);
+        SharedPreferences.setMockInitialValues({});
+
+        game = await takeOver(tester, {'age_ms': 450200}, clockRanOn: false);
+        expect(state(game), (MatchStage.firstHalf, 400, false, 2, 1));
+        expect(_take(game.liveEvents).single,
+            allOf(containsPair('running', false), containsPair('seq', 1)));
+        await close(tester, game);
+      });
+
+      testWidgets('at full time only the result is left to submit',
+          (tester) async {
+        final game = await takeOver(tester, {
+          'stage': 'full_time',
+          'game_ms': 1200000,
+          'remaining_ms': 0,
+          'running': false,
+          'robots_out': <_Json>[],
+        });
+        expect(state(game), (MatchStage.fullTime, 0, false, 2, 1));
+        expect(game.needsScoreboardResultReview, isTrue);
+        expect(game.buildScoreboardResultReview().homeGoals, 2);
+        expect(
+            _take(game.liveEvents).single,
+            allOf(containsPair('type', 'takeover'),
+                containsPair('game_ms', 1200000)));
+        await close(tester, game);
+      });
+
+      testWidgets('survives a crash of the second phone too', (tester) async {
+        var game = await takeOver(tester, {'age_ms': 30200});
+        final run = game.liveEvents.currentRunId;
+        game.dispose();
+        await tester.pump(const Duration(seconds: 1));
+        game = Game(liveEvents: _service());
+        await _settle(tester);
+        game.resumePendingMatch();
+        await _settle(tester);
+        expect(state(game), (MatchStage.firstHalf, 370, true, 2, 1));
+        expect(game.liveEvents.currentRunId, run);
+        expect(_types(_take(game.liveEvents)), ['takeover']);
+        await close(tester, game);
+      });
+
+      testWidgets('not offered for the match on this screen or without events',
+          (tester) async {
+        final game = await _game(tester);
+        game.toggleTimer();
+        game.toggleTimer();
+        final run = game.liveEvents.currentRunId!;
+        LiveMatch? offered(_Json config) =>
+            game.matchToContinue(ScoreboardMatchConfig.fromJson(config));
+        expect(offered(_config(live: _live())), isNotNull);
+        expect(offered(_config(live: _live({'run': run}))), isNull);
+        expect(offered(_config(liveEvents: null, live: _live())), isNull);
+        expect(offered(_config()), isNull);
+        await tester.pump(const Duration(seconds: 1));
+      });
+    });
+
+    test('a damaged match in progress is none', () {
+      final now = DateTime.now();
+      final good = LiveMatch.tryParse(_live({'age_ms': 5000}), now)!;
+      expect(good.at, now.subtract(const Duration(seconds: 5)));
+      expect(LiveMatch.tryParse(null, now), isNull);
+      expect(LiveMatch.tryParse('x', now), isNull);
+      for (final key in _live().keys) {
+        for (final bad in [
+          null,
+          'x',
+          -1,
+          1.5,
+          double.nan,
+          <int>[1]
+        ]) {
+          if (key == 'key' || key == 'run') {
+            if (bad == 'x') continue;
+          }
+          expect(LiveMatch.tryParse(_live({key: bad}), now), isNull,
+              reason: '$key: $bad');
+        }
+        expect(LiveMatch.tryParse(_live()..remove(key), now), isNull);
+      }
+      expect(LiveMatch.tryParse(_live({'home': 100}), now), isNull);
+      for (final robot in [
+        {'side': 'left', 'robot': 1, 'game_ms': 0, 'penalty_ms': 1},
+        {'side': 'home', 'robot': 0, 'game_ms': 0, 'penalty_ms': 1},
+        {'side': 'home', 'robot': 6, 'game_ms': 0, 'penalty_ms': 1},
+        {'side': 'home', 'robot': 1, 'game_ms': 0, 'penalty_ms': 'x'},
+      ]) {
+        expect(
+            LiveMatch.tryParse(
+                _live({
+                  'robots_out': [robot]
+                }),
+                now),
+            isNull);
+      }
     });
 
     testWidgets('possible double goal: both count', (tester) async {
