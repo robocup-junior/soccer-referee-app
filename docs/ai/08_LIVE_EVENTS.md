@@ -14,6 +14,8 @@ Only matches opened from a scoreboard link send live events. The confirmed resul
 
 `GET /api/v1/soccer/match/` returns `"live_events": 1` when the server accepts events in this format. If the field is missing in a 200, live events are off: the app records and sends nothing. The app keeps the value with the match. A 401 on this request means that the link expired, not that live events are off, and the app does not ask again before it sends waiting events.
 
+The link names the server: `rcjrefmate://r/<token>?base_url=<percent-encoded http(s) origin>`. Without `base_url` it is `https://scoreboard.junior.robocup.org`. Events and results always go to the server of the link they belong to. The same reply may carry `tournament_name` (string). The app shows it and asks the referee before it switches to another server or tournament.
+
 ## Endpoints
 
 | Path (under `/api/v1/soccer/`) | Transport |

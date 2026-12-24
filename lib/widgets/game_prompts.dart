@@ -3,6 +3,7 @@ import 'package:rcj_scoreboard/models/game.dart';
 import 'package:rcj_scoreboard/models/scoreboard_result.dart';
 import 'package:rcj_scoreboard/screens/scoreboard_result_review.dart';
 import 'package:rcj_scoreboard/services/match_state_store.dart';
+import 'package:rcj_scoreboard/services/scoreboard_result_service.dart';
 import 'package:rcj_scoreboard/utils/format.dart';
 import 'package:rcj_scoreboard/widgets/app_dialogs.dart';
 import 'package:rcj_scoreboard/widgets/inspection_robot_list.dart';
@@ -100,20 +101,29 @@ class GamePrompts {
         _confirmOpen = true;
         // Bind Load/Cancel to the fixture displayed, not a newer pending link.
         final signature = config.signature;
+        final service = game.scoreboardResultService;
+        final change = service.pendingSwitch;
         try {
           final load = await showChoiceDialog(
             context,
-            title: 'Load match?',
-            content:
-                _LoadMatchDetails(config: config, replacesMatch: game.inGame),
-            confirmText: 'Load',
-            confirmColor: Colors.green[600],
+            title: switch (change?.serverChanged) {
+              null => 'Load match?',
+              true => 'Switch server?',
+              false => 'Switch tournament?',
+            },
+            content: _LoadMatchDetails(
+                config: config, change: change, replacesMatch: game.inGame),
+            confirmText: change == null ? 'Load' : 'Switch',
+            confirmColor:
+                change == null ? Colors.green[600] : Colors.orange[800],
           );
+          // The same fixture can exist on two servers. When a newer link
+          // names another one, this answer was not for it: ask again.
+          if (service.pendingSwitch != change) return;
           if (load == true) {
             await game.confirmScoreboardMatch(expectedSignature: signature);
           } else {
-            game.scoreboardResultService
-                .cancelPendingMatch(expectedSignature: signature);
+            service.cancelPendingMatch(expectedSignature: signature);
           }
         } finally {
           _confirmOpen = false;
@@ -160,8 +170,12 @@ Future<void> openScoreboardResultReview(BuildContext context, Game game) async {
 }
 
 class _LoadMatchDetails extends StatelessWidget {
-  const _LoadMatchDetails({required this.config, required this.replacesMatch});
+  const _LoadMatchDetails(
+      {required this.config,
+      required this.change,
+      required this.replacesMatch});
   final ScoreboardMatchConfig config;
+  final ServerSwitch? change;
   final bool replacesMatch;
 
   static const _heading =
@@ -176,6 +190,20 @@ class _LoadMatchDetails extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (change case final change?) ...[
+            Text(
+                change.tournament.isEmpty
+                    ? 'You are switching to the server ${change.server}.'
+                    : 'You are switching to tournament ${change.tournament} '
+                        'on ${change.server}.',
+                style: _heading),
+            if (!change.official)
+              _detail('⚠ This is not the official scoreboard server.',
+                  warning: true),
+            if (!change.encrypted)
+              _detail('⚠ The connection is not encrypted.', warning: true),
+            const Divider(height: 24, color: Colors.white24),
+          ],
           Text('${config.homeTeamName} vs ${config.awayTeamName}',
               style: _heading),
           _detail(config.venueShortName.isNotEmpty

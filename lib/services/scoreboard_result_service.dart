@@ -9,6 +9,15 @@ import 'package:rcj_scoreboard/services/referee_link.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
+/// A change of server or tournament the referee has to confirm.
+typedef ServerSwitch = ({
+  String server,
+  String tournament,
+  bool serverChanged,
+  bool official,
+  bool encrypted,
+});
+
 /// The scoreboard referee-link integration: receives deep links, stages a
 /// fixture for the "Load match?" confirmation, holds the committed fixture,
 /// and delivers final results through a persisted, retrying outbox.
@@ -16,11 +25,17 @@ import 'package:uuid/uuid.dart';
 /// Two fixtures can be in play: the COMMITTED one ([matchConfig], with its
 /// token) and a PENDING one staged by a newer link. Every network reply is
 /// checked against the identity it was requested for before being applied.
+///
+/// A link may name any server. [pendingSwitch] tells the confirmation when a
+/// link leads to another server or tournament than the last confirmed one.
 class ScoreboardResultService with ChangeNotifier {
   static const _tokenKey = 'scoreboard_token';
   static const _baseUrlKey = 'scoreboard_base_url';
   static const _outboxKey = 'scoreboard_result_outbox';
   static const _matchKey = 'scoreboard_match_config';
+  // [server, tournament] last confirmed. Unlike the link itself it survives
+  // an unlink, so the next match of the same tournament is no switch.
+  static const _confirmedSourceKey = 'scoreboard_confirmed_source';
   static final Uri _defaultBaseUri = Uri.https('scoreboard.junior.robocup.org');
   static const _retryInterval = Duration(seconds: 20);
   static const _maxSubmissionRetries = 5;
@@ -44,6 +59,8 @@ class ScoreboardResultService with ChangeNotifier {
   ScoreboardMatchConfig? _matchConfig;
   RefereeLink? _pendingLink;
   ScoreboardMatchConfig? _pendingMatchConfig;
+  Uri _confirmedServer = _defaultBaseUri;
+  String _confirmedTournament = '';
   List<ResultOutboxItem> _outbox = [];
   bool _isSubmitting = false;
   String _statusMessage = 'Awaiting link';
@@ -59,6 +76,35 @@ class ScoreboardResultService with ChangeNotifier {
   bool get hasToken => _token?.isNotEmpty ?? false;
   String? get token => _token;
   Uri get baseUri => _baseUri;
+
+  /// The server as shown to the referee; other servers than the official one
+  /// keep their scheme, so an unencrypted one is recognizable.
+  String get serverLabel => _serverLabel(_baseUri);
+
+  static String _serverLabel(Uri server) =>
+      server == _defaultBaseUri ? server.host : server.toString();
+
+  /// Where the pending link switches to, or null when it stays with the last
+  /// confirmed server and tournament.
+  ServerSwitch? get pendingSwitch {
+    final server = _pendingLink?.baseUri;
+    final config = _pendingMatchConfig;
+    if (server == null || config == null) return null;
+    final tournament = config.tournamentName;
+    final serverChanged = server != _confirmedServer;
+    if (!serverChanged &&
+        (tournament.isEmpty || tournament == _confirmedTournament)) {
+      return null;
+    }
+    return (
+      server: _serverLabel(server),
+      tournament: tournament,
+      serverChanged: serverChanged,
+      official: server == _defaultBaseUri,
+      encrypted: server.scheme == 'https',
+    );
+  }
+
   List<ResultOutboxItem> get outbox => List.unmodifiable(_outbox);
   bool get hasConflict => conflictCount > 0;
   int get pendingCount => _count(ResultSubmissionState.pending);
@@ -132,7 +178,14 @@ class ScoreboardResultService with ChangeNotifier {
     final prefs = _prefs = await SharedPreferences.getInstance();
     _token = prefs.getString(_tokenKey);
     final base = Uri.tryParse(prefs.getString(_baseUrlKey) ?? '');
-    if (base != null && base.host.isNotEmpty) _baseUri = base;
+    if (base != null && base.host.isNotEmpty) {
+      _baseUri = _confirmedServer = base;
+    }
+    final source = prefs.getStringList(_confirmedSourceKey);
+    if (source != null && source.length == 2) {
+      _confirmedServer = Uri.tryParse(source[0]) ?? _defaultBaseUri;
+      _confirmedTournament = source[1];
+    }
     _outbox = _decodeOutbox(prefs.getString(_outboxKey));
     _matchConfig = _decodeConfig(prefs.getString(_matchKey));
 
@@ -329,6 +382,12 @@ class ScoreboardResultService with ChangeNotifier {
     _token = token;
     _baseUri = base;
     _matchConfig = config;
+    // A server that stops naming its tournament has not changed it.
+    if (base != _confirmedServer || config.tournamentName.isNotEmpty) {
+      _confirmedTournament = config.tournamentName;
+    }
+    _confirmedServer = base;
+    final source = [base.toString(), _confirmedTournament];
     _clearPending();
     _statusMessage = 'Match loaded';
     notifyListeners();
@@ -336,6 +395,7 @@ class ScoreboardResultService with ChangeNotifier {
     // Old config removed FIRST, new one written LAST, so a kill in between
     // never pairs the new token with the previous fixture on disk.
     await _prefs?.remove(_matchKey);
+    await _prefs?.setStringList(_confirmedSourceKey, source);
     await _prefs?.setString(_tokenKey, token);
     await _prefs?.setString(_baseUrlKey, base.toString());
     await _persistConfig(config);

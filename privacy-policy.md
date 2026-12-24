@@ -20,7 +20,7 @@ This Privacy Policy describes how the RoboCup Junior Soccer Referee App (â€œweâ€
 
 ### 1.3 Network & Server Communication
 - The App may fetch match metadata from remote tournament servers when a match ID is entered (HTTP/HTTPS).
-- If you open a scoreboard link, the App loads the match from the server named in the link and sends the live match events and the result you confirm to that server. Live match events are sent over an encrypted connection.
+- If you open a scoreboard link, the App loads the match from the server named in the link and sends the live match events and the result you confirm to that server. The App asks you to confirm before it switches to another server. The connection is encrypted unless the App warns you in that confirmation that it is not.
 - Purpose: to load match info and to show the running match and its result on the scoreboard.
 
 ### 1.4 Third-Party SDKs / Crash & Analytics

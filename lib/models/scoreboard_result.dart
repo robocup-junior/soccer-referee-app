@@ -106,6 +106,7 @@ class ScoreboardMatchConfig {
     this.homeInspectionRobots = const [],
     this.awayInspectionRobots = const [],
     this.liveEvents = 0,
+    this.tournamentName = '',
   });
 
   final String matchCode;
@@ -128,6 +129,9 @@ class ScoreboardMatchConfig {
 
   /// Live event format the server accepts (#114); 0 when it takes none.
   final int liveEvents;
+
+  /// Empty when the server does not name the tournament.
+  final String tournamentName;
 
   ScoreboardMatchConfig copyWith({
     String? homeTeamName,
@@ -152,6 +156,7 @@ class ScoreboardMatchConfig {
         homeInspectionRobots: homeInspectionRobots ?? this.homeInspectionRobots,
         awayInspectionRobots: awayInspectionRobots,
         liveEvents: liveEvents,
+        tournamentName: tournamentName,
       );
 
   factory ScoreboardMatchConfig.fromJson(Map<String, dynamic> json) {
@@ -205,6 +210,7 @@ class ScoreboardMatchConfig {
       awayInspectionRobots:
           _rows(json['away_inspection_robots'], InspectionRobot.fromJson),
       liveEvents: switch (json['live_events']) { final int v => v, _ => 0 },
+      tournamentName: (json['tournament_name']?.toString() ?? '').trim(),
     );
   }
 
@@ -241,6 +247,7 @@ class ScoreboardMatchConfig {
         'away_inspection_robots':
             awayInspectionRobots.map((r) => r.toJson()).toList(),
         'live_events': liveEvents,
+        'tournament_name': tournamentName,
       };
 }
 

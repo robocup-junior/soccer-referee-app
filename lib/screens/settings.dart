@@ -180,6 +180,11 @@ class SettingsScreen extends StatelessWidget {
     return SettingsSection(title: 'Scoreboard Result API', settings: [
       SettingStatus(title: 'Link status', status: service.statusMessage),
       SettingStatus(
+          title: 'Server',
+          status: orNotLoaded(service.hasToken ? service.serverLabel : null)),
+      SettingStatus(
+          title: 'Tournament', status: orNotLoaded(config?.tournamentName)),
+      SettingStatus(
           title: 'Match code', status: orNotLoaded(config?.matchCode)),
       SettingStatus(
           title: 'Venue', status: orNotLoaded(config?.venueShortName)),
