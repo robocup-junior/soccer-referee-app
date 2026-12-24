@@ -33,7 +33,8 @@ rcj_scoreboard/
 │   ├── services/
 │   │   ├── scoreboard_result_service.dart # deep-link fixture + retrying outbox
 │   │   ├── referee_link.dart   # referee deep-link parsing
-│   │   ├── mqtt.dart           # MQTT publish service
+│   │   ├── live_event_service.dart, live_sender.dart, device_identity.dart
+│   │   │                       # live events to the scoreboard (08_LIVE_EVENTS.md)
 │   │   ├── ble_bridge_service.dart # BLE scoreboard bridge
 │   │   ├── ios_mac_resolver.dart   # iOS batch-scan resolve loop
 │   │   ├── match_state_store.dart  # snapshot schema + tombstoned prefs writes
@@ -117,15 +118,13 @@ rcj_scoreboard/
 ### `Team` — `lib/models/team.dart`
 - `ChangeNotifier`, holds `String _name`, `String id` ('A' or 'B'), `List<Module> modules`, `int score`
 
-### `MqttService` — `lib/services/mqtt.dart`
-- Not a `ChangeNotifier`; uses `ValueNotifier<MqttConnectionStateEx> connectionStateNotifier`
-- Persists settings to `SharedPreferences` (keys: `mqtt_*`)
-- Key publish methods: `publishTime`, `publishScore`, `publishTeamNames`, `publishTeam`, `publishGameState`
-- Topic structure: `rcj_soccer/[field_N]/[subtopic]`
+### Live events — `lib/models/game_live.dart`, `lib/services/live_event_service.dart`, `lib/services/live_sender.dart`
+- A match opened from a scoreboard link sends goals, game time, clock start/stop, robots off/on the field and match end to the scoreboard over an encrypted connection
+- Format, file roles and delivery rules: `08_LIVE_EVENTS.md`
 
 ### `BLEBridgeService` — `lib/services/ble_bridge_service.dart`
-- BLE scoreboard bridge (iteration 1). Publishes the **same `(topic,value)` data the
-  MqttService builds**, framed as `topic + 0x00 + value` (UTF-8) — see
+- BLE scoreboard bridge (iteration 1). Publishes scores and team colours as
+  `(topic,value)` pairs, framed as `topic + 0x00 + value` (UTF-8) — see
   `bridge_message.dart` (`BridgeMessage`, `BridgeTopics`).
 - Uses Nordic UART Service (same UUIDs as the modules). Write-with-response
   (`withoutResponse: false`) acts as the ACK.
@@ -137,9 +136,8 @@ rcj_scoreboard/
   "Connecting…" while autoConnect retries; `bleDisconnect()` clears it to break a stuck
   loop. **Phone-side launch auto-connect was intentionally removed** (referees swap
   phones between games) — only GATT-level `autoConnect:true` remains.
-- `Game` fans out to both transports via helpers: `_broadcastScore()` /
-  `_broadcastTeamInfo()` / `_broadcastStageAndTime()` / `broadcastFullState()`. MQTT
-  behavior is byte-for-byte unchanged; the bridge is purely additive.
+- `Game` publishes to the bridge via `_broadcastScore()` and `broadcastFullState()`.
+  The bridge does not depend on live events and works without a scoreboard link.
 - **Fully separate from the robot START/STOP path** — never awaited on that path.
 
 ### `MatchDataService` — `lib/services/match_data.dart:37`
@@ -187,10 +185,9 @@ rcj_scoreboard/
 | provider | 6.1.5 | State management |
 | flutter_blue_plus | 1.35.5 | BLE (android plugin: 4.0.5) |
 | mobile_scanner | 6.0.10 | QR/barcode scanning (uses MLKit) |
-| mqtt_client | 10.3.0 | MQTT |
 | shared_preferences | 2.3.3 | Settings persistence |
 | http | 1.4.0 | Match data HTTP fetch |
-| uuid | 4.5.1 | MQTT client ID generation |
+| uuid | 4.5.1 | IDs for presets, results and live events |
 | mask_text_input_formatter | 2.9.0 | MAC address input mask |
 | flutter_settings_ui | 3.0.1 | (listed in pubspec but NOT used in code) |
 
@@ -207,14 +204,6 @@ Flutter 3.22.2 does NOT produce 16 kB-aligned libraries.
 ## Settings persistence keys (SharedPreferences)
 | Key | Owner | Type |
 |---|---|---|
-| `mqtt_enabled` | MqttService | bool |
-| `mqtt_secure_connection` | MqttService | bool |
-| `mqtt_auto_connect` | MqttService | bool |
-| `mqtt_topic` | MqttService | String |
-| `mqtt_port` | MqttService | int |
-| `mqtt_server` | MqttService | String |
-| `mqtt_username` | MqttService | String |
-| `mqtt_password` | MqttService | String |
 | `matches_url` | MatchDataService | String |
 
 ## Unknowns / not inspected

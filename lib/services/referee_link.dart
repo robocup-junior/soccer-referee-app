@@ -1,13 +1,13 @@
-import 'package:flutter/foundation.dart';
-
 /// A parsed referee deep link: the capability token and the API base.
 typedef RefereeLink = ({String token, Uri baseUri});
 
 /// Parse an HTTPS referee link (`https://<scoreboard host>/r/<token>`) or the
 /// custom `rcjrefmate://r/<token>` link. Returns null for anything else.
 ///
-/// In debug builds the custom link accepts `?base_url=http://<local host>`
-/// (loopback, the emulator alias or an RFC 1918 address) for mock servers.
+/// The custom link may name any scoreboard server with
+/// `?base_url=<http(s) origin>`; the referee confirms a change of server
+/// before the match is loaded. A link with an unusable `base_url` is refused:
+/// its token does not belong to [defaultBase].
 RefereeLink? parseRefereeLink(Uri uri, {required Uri defaultBase}) {
   if (uri.scheme == 'https') {
     final segments = uri.pathSegments;
@@ -28,30 +28,16 @@ RefereeLink? parseRefereeLink(Uri uri, {required Uri defaultBase}) {
   }
   final token = Uri.decodeComponent(uri.pathSegments.first).trim();
   if (token.isEmpty) return null;
-  return (token: token, baseUri: _debugBaseOverride(uri) ?? defaultBase);
+  final server = uri.queryParameters['base_url'];
+  final baseUri = server == null ? defaultBase : _origin(server.trim());
+  return baseUri == null ? null : (token: token, baseUri: baseUri);
 }
 
-Uri? _debugBaseOverride(Uri uri) {
-  if (!kDebugMode) return null;
-  final raw = uri.queryParameters['base_url']?.trim();
-  if (raw == null || raw.isEmpty) return null;
-  final base = Uri.tryParse(raw);
-  if (base == null ||
-      base.host.isEmpty ||
-      (base.scheme != 'http' && base.scheme != 'https') ||
-      !_isLocalHost(base.host.toLowerCase())) {
-    return null;
-  }
-  return base.replace(path: '', query: null, fragment: null);
-}
-
-bool _isLocalHost(String host) {
-  const loopback = {'localhost', '127.0.0.1', '::1', '10.0.2.2'};
-  if (loopback.contains(host)) return true;
-  final octets = host.split('.').map(int.tryParse).toList();
-  if (octets.length != 4 || octets.any((o) => o == null || o < 0 || o > 255)) {
-    return false;
-  }
-  final [a, b, _, _] = octets.cast<int>();
-  return a == 10 || (a == 192 && b == 168) || (a == 172 && b >= 16 && b <= 31);
+/// Scheme, host and port of [raw], or null when it is no http(s) address.
+Uri? _origin(String raw) {
+  final uri = Uri.tryParse(raw);
+  if (uri == null || uri.host.isEmpty) return null;
+  if (uri.scheme != 'http' && uri.scheme != 'https') return null;
+  return Uri(
+      scheme: uri.scheme, host: uri.host, port: uri.hasPort ? uri.port : null);
 }

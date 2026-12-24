@@ -13,6 +13,7 @@ import 'package:rcj_scoreboard/utils/format.dart';
 import 'package:rcj_scoreboard/widgets/app_dialogs.dart';
 import 'package:rcj_scoreboard/widgets/bluetooth_banner.dart';
 import 'package:rcj_scoreboard/widgets/critical_gesture_detector.dart';
+import 'package:rcj_scoreboard/widgets/double_goal.dart';
 import 'package:rcj_scoreboard/widgets/game_prompts.dart';
 import 'package:rcj_scoreboard/widgets/module_button.dart';
 import 'package:rcj_scoreboard/widgets/scrolling_status_text.dart';
@@ -50,8 +51,8 @@ class _HomeState extends State<Home> {
     await Navigator.push(
         context, MaterialPageRoute(builder: (_) => SettingsScreen(game: game)));
     // Apply changed durations/player count to a fresh match; otherwise just
-    // re-publish the current state.
-    game.inGame ? game.broadcastFullState() : game.gameInit();
+    // re-publish the current score.
+    game.inGame ? game.broadcastScore() : game.gameInit();
   }
 
   /// Long-press on the clock (#21): editable only while stopped inside a half.
@@ -96,8 +97,17 @@ class _HomeState extends State<Home> {
         resizeToAvoidBottomInset: false,
         appBar: AppBar(
           backgroundColor: AppColors.primary,
-          title: const Text('RCJ Soccer - RefMate',
-              style: TextStyle(color: Colors.white)),
+          // In the app bar the notice covers no match control and moves none.
+          title: ListenableBuilder(
+            listenable: game.liveEvents,
+            builder: (_, __) => AnimatedSwitcher(
+              duration: const Duration(milliseconds: 250),
+              child: game.doubleGoals.isEmpty
+                  ? const Text('RCJ Soccer - RefMate',
+                      style: TextStyle(color: Colors.white))
+                  : DoubleGoalNotice(game: game),
+            ),
+          ),
           actions: [
             IconButton(
               icon: const Icon(Icons.settings),
@@ -163,18 +173,32 @@ class _HomeState extends State<Home> {
     final service = game.scoreboardResultService;
     return Column(
       children: [
-        GestureDetector(
-          onLongPress: () => _editRemainingTime(game),
-          child: Text(formatClock(game.remainingTime),
-              style: const TextStyle(fontSize: 36)),
+        // Shrinks on a short screen, where the timer button would be cut off.
+        Flexible(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: GestureDetector(
+              onLongPress: () => _editRemainingTime(game),
+              child: Text(formatClock(game.remainingTime),
+                  style: const TextStyle(fontSize: 36)),
+            ),
+          ),
         ),
         Text(game.gameStageString),
-        ScrollingStatusText(
-          text: service.statusMessage,
-          style: TextStyle(
-              fontSize: 12,
-              color:
-                  service.hasConflict ? Colors.orangeAccent : Colors.white70),
+        ListenableBuilder(
+          listenable: game.liveEvents,
+          builder: (_, __) {
+            final live = game.liveEvents;
+            // One line: a second one would not fit above the timer button.
+            return ScrollingStatusText(
+              text: [live.status, service.statusMessage].nonNulls.join(' · '),
+              style: TextStyle(
+                  fontSize: 12,
+                  color: service.hasConflict || live.needsAttention
+                      ? Colors.orangeAccent
+                      : Colors.white70),
+            );
+          },
         ),
         SizedBox(
           width: double.infinity,

@@ -3,18 +3,16 @@
 // onto the fixed per-side module slots by team ID so a swapped side never
 // crosses the sides.
 //
-// Uses testWidgets for the same reason as scoreboard_field_test/game_recovery_
-// test: the Game constructor stands up wakelock/notification/MQTT/bridge
-// services whose platform-channel calls reject asynchronously in the headless
-// test VM, which the widget binding tolerates.
+// Uses testWidgets for the same reason as game_recovery_test: the Game
+// constructor stands up wakelock/notification/bridge services whose
+// platform-channel calls reject asynchronously in the headless test VM, which
+// the widget binding tolerates.
 
 import 'dart:convert';
 
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-
-import 'helpers/mqtt_guard.dart';
 
 import 'package:rcj_scoreboard/models/game.dart';
 import 'package:rcj_scoreboard/models/scoreboard_result.dart';
@@ -50,7 +48,6 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
     await prefs.clear();
-    await seedMqttDisabledForGameTests();
   });
 
   // A loaded Game with every slot disabled. applyPresetConfig then sets each
@@ -179,7 +176,6 @@ void main() {
         (tester) async {
       debugUseIosBleUuidOverride = true;
       SharedPreferences.setMockInitialValues({
-        'mqtt_enabled': false,
         'ios_mac_uuid_cache': jsonEncode(
             {'A1:B2:C3:D4:E5:F6': '12345678-1234-1234-1234-1234567890AB'}),
       });
@@ -423,7 +419,6 @@ void main() {
         'custom label too', (tester) async {
       debugUseIosBleUuidOverride = true;
       SharedPreferences.setMockInitialValues({
-        'mqtt_enabled': false,
         'ios_mac_uuid_cache': jsonEncode(
             {'A1:B2:C3:D4:E5:F6': '12345678-1234-1234-1234-1234567890AB'}),
       });

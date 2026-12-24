@@ -14,14 +14,14 @@ MultiProvider
 
 `Consumer<Game>`, `Consumer<Team>`, and `Consumer<Module>` widgets rebuild selectively. Widgets call `notifyListeners()` to trigger UI updates.
 
-No dependency injection framework. `Game` directly instantiates `MqttService` and `MatchDataService` in its constructor. `ModuleSettingsScreen` reads the app-wide `BleAdapterMonitor` from Provider.
+No dependency injection framework. `Game` directly instantiates `BleBridgeService` and `MatchDataService` in its constructor. `ModuleSettingsScreen` reads the app-wide `BleAdapterMonitor` from Provider.
 
 ## UI flow
 
 ```
 App start
   → main() creates Game
-  → Game constructor creates 2 Teams × 5 Modules + MqttService + MatchDataService
+  → Game constructor creates 2 Teams × 5 Modules + BleBridgeService + MatchDataService
   → MultiProvider wraps MaterialApp
   → Home screen shown
 
@@ -42,7 +42,6 @@ ModuleSettingsScreen (per robot)
 SettingsScreen
   → Match Data section (URL, match ID, Load button)
   → Current Game section (switch order, reset, disconnect all)
-  → MQTT section (server, port, user, pass, secure, field, connect/disconnect)
   → Game section (duration, halftime duration — locked during game)
   → Player section (number of players, penalty time — locked during game)
 ```
@@ -172,7 +171,6 @@ Timer tick (every 1 second, via Timer.periodic):
         → _penaltyTime--
         → if penaltyTime == 0: module.play() [re-sends BLE PLAY]
         → if penaltyTime % 10 == 0: bleSendDamage(penaltyTime) [update timer on robot]
-  mqttService.publishTime(_remainingTime)
   if _remainingTime <= 0: stage transition
 
 Stage transitions:
@@ -188,7 +186,7 @@ User double-taps team container
   → game.stopAll(true) [stops all robots]
   → game.notifyModulesScore()
       → for each connected module: module.bleSendScore() [200ms delay then BLE write]
-      → mqttService.publishScore(teams)
+      → bleBridgeService publishes both scores and colours
 ```
 
 Score adjustment (long-press → bottom sheet → +/- buttons):
@@ -197,28 +195,23 @@ Score adjustment (long-press → bottom sheet → +/- buttons):
   → game.notifyModulesScore()
 ```
 
-## MQTT publishing flow
+## Live events flow
 
-`MqttService.publishCMMessage(message, topic)` builds full topic as:
-`rcj_soccer/[field_N]/[subtopic]` (or `rcj_soccer/[subtopic]` if no field set)
+A match opened from a scoreboard link sends live events to the scoreboard over an encrypted connection (WebSocket, or HTTPS when the socket is not available). Other matches send nothing.
 
-Published events:
-| Trigger | Topics published |
+| Trigger | Event |
 |---|---|
-| gameInit | game_stage, time, team1_name, team2_name, team1_id, team2_id, team1_score, team2_score |
-| Timer tick | time |
-| Stage transition | game_stage, time |
-| Score change | team1_score, team2_score |
-| Match data load | team1_name, team2_name, team1_id, team2_id |
-| Team order toggle | team1_name, team2_name, team1_id, team2_id, team1_score, team2_score |
+| Clock starts, stops or is corrected | `clock_start`, `clock_stop`, `clock_set` |
+| Stage transition | `stage_change` |
+| Score change | `goal`, `goal_removed` |
+| Robot leaves or returns | `robot_out`, `robot_in` |
+| Full time | `match_end` |
 
-MQTT publish is fire-and-forget. If not connected, messages are silently dropped. No queue.
-
-MQTT reconnect: on unintentional disconnect, waits 5 seconds then loops calling `connect()` until success.
+Each event is saved on the phone before it is sent and stays there until the scoreboard answers for it. A heartbeat carries the game time between events. Format, retries and file roles: `08_LIVE_EVENTS.md`.
 
 ## Settings architecture
 
-Settings are stored in `SharedPreferences` and directly mutated via setters on `MqttService` and `MatchDataService`. No separate settings model. Changes are persisted immediately on setter call.
+Settings are stored in `SharedPreferences` and directly mutated via setters on `BleBridgeService` and `MatchDataService`. No separate settings model. Changes are persisted immediately on setter call.
 
 Game parameters (`periodTime`, `halfTimeDuration`, `numberOfPLayers`, `penaltyTime`) are stored only in the `Game` object in memory — not persisted to disk. They reset to defaults when the app restarts.
 
@@ -242,6 +235,6 @@ Back button: intercepted by `PopScope(canPop: false)` → exit confirmation dial
 2. `timeout:0` on play/stop writes means write-without-response — no ACK, lowest latency.
 3. The 100ms delay between 3 retries is within each module's own send loop, not between modules.
 4. `Game.playAll()` and `Game.stopAll()` iterate synchronously but do NOT await module calls.
-5. MQTT and score notifications must never be inserted into the robot command path.
+5. Live events, bridge messages and score notifications must never be inserted into the robot command path.
 6. `bleSendScore()` has an intentional 200ms delay (line 228 of module.dart) — this is by design to avoid BLE write conflicts during reconnect initialization.
 7. Half-time and game-over commands have a 1-second delay (`Future.delayed(1s)`) after the stop commands — this is intentional to ensure stop is delivered before the special command.

@@ -13,6 +13,7 @@ This file tells future Claude/Codex agents what each documentation file contains
 | Before bug fixing | `03_AUDIT_FINDINGS.md` | Known bugs, risks, severities |
 | For Android/Play work | `04_ANDROID15_PLAY_COMPLIANCE_PLAN.md` | Edge-to-edge, deprecated APIs, 16 kB pages |
 | For BLE bridge work | `05_BLE_BRIDGE_FEATURE_PLAN.md` | Full feature design and protocol proposal |
+| For live events to the scoreboard | `08_LIVE_EVENTS.md` | Format shared with the scoreboard, app files, rules |
 | For task execution | `06_CODEX_TASKS.md` | Specific small tasks with step-by-step instructions |
 | For what actually shipped | `handoff/BRIDGE_REPORT.md`, `handoff/AUDIT-FIX-03_REPORT.md` | Codex/Claude review notes, gate results, fixes as built |
 

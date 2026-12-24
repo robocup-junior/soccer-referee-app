@@ -1,7 +1,7 @@
 // Smoke test: builds the full app under the test binding and asserts the Home
 // screen renders. This exercises the Game constructor — which registers a
 // WidgetsBindingObserver and stands up the notification/vibration/wakelock/
-// MQTT/bridge services — so the app startup path stays covered by `flutter test`.
+// bridge services — so the app startup path stays covered by `flutter test`.
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';

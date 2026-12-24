@@ -1,9 +1,51 @@
 // Part of game.dart: cold-resume snapshot build and restore (#45).
 part of 'game.dart';
 
+/// What a match clock showed at one moment. If it was [running] it has moved on
+/// since, also from the first half into the break.
+class ClockReading {
+  const ClockReading({
+    required this.stage,
+    required this.remaining,
+    required this.at,
+    required this.running,
+    required this.half,
+    required this.halfTime,
+  });
+
+  final MatchStage stage;
+  final int remaining;
+  final DateTime at;
+  final bool running;
+
+  /// Lengths of a half and of the break, in seconds.
+  final int half;
+  final int halfTime;
+
+  bool get inHalf =>
+      stage == MatchStage.firstHalf || stage == MatchStage.secondHalf;
+
+  /// What the clock shows at [time], under the rules of [Game._tickTimer].
+  ({MatchStage stage, int remaining, bool running}) readAt(DateTime time) {
+    if (!running) return (stage: stage, remaining: remaining, running: false);
+    var left = remaining - math.max<int>(0, time.difference(at).inSeconds);
+    var stageNow = stage;
+    if (stageNow == MatchStage.firstHalf && left <= 0) {
+      stageNow = MatchStage.halfTime;
+      left += halfTime;
+    }
+    if (left > 0) return (stage: stageNow, remaining: left, running: true);
+    return stageNow == MatchStage.halfTime
+        ? (stage: MatchStage.secondHalf, remaining: half, running: false)
+        : (stage: MatchStage.fullTime, remaining: 0, running: false);
+  }
+}
+
 /// Snapshot build/restore: a killed app re-offers the match on the next launch.
 extension GameResume on Game {
   MatchSnapshot _buildSnapshot() {
+    // Nothing may replace the saved match before the referee decided about it.
+    if (_pendingResume case final pending?) return pending;
     final config = scoreboardResultService.matchConfig;
     // For a resumed match the bound fixture is authoritative: a different
     // fixture opened mid-match must not redefine the persisted binding.
@@ -30,6 +72,10 @@ extension GameResume on Game {
           : null,
       scoreboardHomeTeamId: isReferee ? _sb.homeTeamId : null,
       scoreboardAwayTeamId: isReferee ? _sb.awayTeamId : null,
+      liveRunId: liveEvents.currentRunId,
+      clockStartedAtMs: _runClockStartedAt?.millisecondsSinceEpoch,
+      clockStartRemaining: _runClockStartRemainingTime,
+      noShowScoringTeamId: _noShowScoringTeamId,
       teams: teams
           .map((t) => TeamSnapshot(id: t.id, name: t.name, score: t.score))
           .toList(),
@@ -51,23 +97,52 @@ extension GameResume on Game {
     }
   }
 
-  /// Restore the match the referee chose to resume: clock FROZEN at the
-  /// persisted point, robots STOPPED (the break resumes running: it drives no
-  /// robot play and SKIP is still available).
-  void resumePendingMatch() {
+  ClockReading savedClock(MatchSnapshot snapshot) {
+    final startedAt = snapshot.clockStartedAtMs;
+    final startRemaining = snapshot.clockStartRemaining;
+    return ClockReading(
+      stage: Game._stageFromName(snapshot.stage),
+      remaining: snapshot.remainingTime,
+      at: DateTime.fromMillisecondsSinceEpoch(
+          startedAt == null || startRemaining == null
+              ? snapshot.savedAtMs
+              : startedAt + 1000 * (startRemaining - snapshot.remainingTime)),
+      running: snapshot.isTimeRunning,
+      half: periodTime,
+      halfTime: halfTimeDuration,
+    );
+  }
+
+  void _startClockFrom(ClockReading clock) {
+    startTimer();
+    _runClockStartedAt = clock.at;
+  }
+
+  /// Restore the match the referee chose to resume, robots STOPPED. A clock
+  /// that was running ran on while the app was closed, and penalties and
+  /// no-show goals with it. With [clockRanOn] false play had stopped with the
+  /// app: the half continues where it was saved, with the clock stopped.
+  void resumePendingMatch({bool clockRanOn = true}) {
     final snapshot = _pendingResume;
     if (snapshot == null) return;
+    _pendingResume = null;
+    final clock = savedClock(snapshot);
+    final runs = clock.running && (clockRanOn || !clock.inHalf);
+    NotificationService.cancelAll();
+    // The scoreboard knows the penalties being restored.
+    _robotEventsHeld = true;
     persistence.suppress(() {
-      final stage = Game._stageFromName(snapshot.stage);
-      currentStage = stage;
+      currentStage = clock.stage;
       inGame = true;
       _restoreTeamOrderAndInfo(snapshot.teams);
+      _noShowScoringTeamId = snapshot.noShowScoringTeamId;
 
       final byId = {for (final m in snapshot.modules) m.moduleId: m};
       for (final module in modules) {
         final snap = byId[module.moduleId];
         if (snap != null) module.restoreFromSnapshot(snap);
       }
+      _robotEventsHeld = false;
       if (useIosBleUuid) {
         // A slot saved while still awaiting its UUID: resume its resolution.
         for (final m in _enabledModules
@@ -78,16 +153,12 @@ extension GameResume on Game {
       }
       _restoreScoreboardBinding(snapshot);
 
-      _remainingTime = snapshot.remainingTime;
-      if (stage == MatchStage.halfTime) {
-        startTimer();
-      } else {
-        _haltClock();
-      }
-      broadcastFullState();
+      _remainingTime = clock.remaining;
+      runs ? _startClockFrom(clock) : _haltClock();
+      broadcastScore();
     });
-    _pendingResume = null;
-    persistence.flushNow();
+    _resumeLiveRun(snapshot, clockStopped: clock.running && !runs);
+    runs ? _catchUpClock() : persistence.flushNow();
     _notify();
   }
 
@@ -120,14 +191,14 @@ extension GameResume on Game {
     }
     _sb.appliedSignature = config.signature;
     _sb.suppressFinalResult = false;
-    // Seeding the signature dedupes the later apply, so set the field here.
-    _applyVenueField(config);
   }
 
   /// Referee chose Discard: fresh match, snapshot cleared (awaited so an
   /// immediate kill can't re-offer the match).
   Future<void> discardPendingMatch() async {
     _pendingResume = null;
+    NotificationService.cancelAll();
+    if (scoreboardResultService.matchConfig == null) _loadTimingDefaults();
     gameInit();
     setTeamToDefaultOrder();
     await persistence.clearAndWait();
@@ -167,8 +238,9 @@ extension GameResume on Game {
       } else {
         _sb.suppressFinalResult = true;
       }
-      broadcastFullState();
+      broadcastScore();
     });
+    _resumeLiveRun(snapshot);
     _notify();
   }
 }

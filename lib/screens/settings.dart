@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:rcj_scoreboard/models/game.dart';
 import 'package:rcj_scoreboard/screens/mac_qr_scanner.dart';
 import 'package:rcj_scoreboard/services/ble_bridge_service.dart';
-import 'package:rcj_scoreboard/services/mqtt.dart';
 import 'package:rcj_scoreboard/services/notification_service.dart';
 import 'package:rcj_scoreboard/services/vibration_service.dart';
 import 'package:rcj_scoreboard/utils/ble_address.dart';
@@ -73,8 +72,7 @@ class SettingsScreen extends StatelessWidget {
                 game.matchDataService.stateNotifier,
                 game.bleBridgeService,
                 game.bleBridgeService.connectionStateNotifier,
-                game.mqttService.switchesChanged,
-                game.mqttService.connectionStateNotifier,
+                game.liveEvents,
               ]),
               builder: (context, _) => ListView(
                 padding: const EdgeInsets.all(16),
@@ -83,7 +81,6 @@ class SettingsScreen extends StatelessWidget {
                   _scoreboardSection(context),
                   _currentGameSection(context),
                   _bridgeSection(context),
-                  _mqttSection(),
                   SettingsSection(
                     title: 'Game',
                     locked: game.inGame,
@@ -183,6 +180,11 @@ class SettingsScreen extends StatelessWidget {
     return SettingsSection(title: 'Scoreboard Result API', settings: [
       SettingStatus(title: 'Link status', status: service.statusMessage),
       SettingStatus(
+          title: 'Server',
+          status: orNotLoaded(service.hasToken ? service.serverLabel : null)),
+      SettingStatus(
+          title: 'Tournament', status: orNotLoaded(config?.tournamentName)),
+      SettingStatus(
           title: 'Match code', status: orNotLoaded(config?.matchCode)),
       SettingStatus(
           title: 'Venue', status: orNotLoaded(config?.venueShortName)),
@@ -191,6 +193,7 @@ class SettingsScreen extends StatelessWidget {
           status:
               'Pending ${service.pendingCount}, conflict ${service.conflictCount}, '
               'submitted ${service.submittedCount}'),
+      SettingStatus(title: 'Live scores', status: _liveStatus()),
       if (game.canEndMatchEarly)
         SettingButton(
             title: 'End match now',
@@ -211,28 +214,46 @@ class SettingsScreen extends StatelessWidget {
     ]);
   }
 
-  /// Clearing wipes the outbox; confirm when results are still undelivered.
+  String _liveStatus() {
+    final live = game.liveEvents;
+    final status = live.status;
+    final counts =
+        'Waiting ${live.waitingCount}, not accepted ${live.rejectedCount}';
+    if (status != null) return '$status ($counts)';
+    if (live.waitingCount + live.rejectedCount > 0) return counts;
+    final config = game.scoreboardResultService.matchConfig;
+    if (config == null) return 'Not loaded';
+    return config.liveEvents > 0 ? 'On' : 'Not supported by this scoreboard';
+  }
+
+  void _clearLinkedMatchData() {
+    game.scoreboardResultService.clearLinkedMatchData();
+    game.liveEvents.clear();
+  }
+
+  /// Clearing wipes the outbox and the live events; confirm when any of them
+  /// are still undelivered.
   Future<void> _clearLinkedMatch(BuildContext context) async {
-    final service = game.scoreboardResultService;
-    final n = service.undeliveredCount;
-    if (n == 0) {
-      service.clearLinkedMatchData();
+    final results = game.scoreboardResultService.undeliveredCount;
+    final events = game.liveEvents.waitingCount;
+    if (results + events == 0) {
+      _clearLinkedMatchData();
       return;
     }
-    final (results, have, them, they) = n == 1
-        ? ('result', 'has', 'it', 'it')
-        : ('results', 'have', 'them', 'they');
+    final unsent = [
+      if (results > 0) '$results ${results == 1 ? 'result' : 'results'}',
+      if (events > 0) '$events live ${events == 1 ? 'event' : 'events'}',
+    ].join(' and ');
     final confirmed = await showChoiceDialog(
       context,
       title: 'Clear linked match?',
-      body:
-          '$n $results $have not been confirmed sent to the scoreboard yet. Clearing the '
-          'linked match permanently discards $them — $they will not be sent.',
+      body: 'Not confirmed sent to the scoreboard yet: $unsent. Clearing the '
+          'linked match permanently discards what was not sent.',
       confirmText: 'Clear anyway',
       confirmColor: Colors.red[600],
       dismissible: true,
     );
-    if (confirmed == true) service.clearLinkedMatchData();
+    if (confirmed == true) _clearLinkedMatchData();
   }
 
   /// "End match now" (#84). The dialog pins the fixture AND the match state it
@@ -361,61 +382,6 @@ class SettingsScreen extends StatelessWidget {
           title: 'Bridge connection',
           buttonText: bridgeConnectionButtonLabel(state),
           onPressed: busy ? bridge.disconnect : bridge.connect,
-        ),
-      ],
-    );
-  }
-
-  Widget _mqttSection() {
-    final mqtt = game.mqttService;
-    final state = mqtt.connectionStateNotifier.value;
-    final busy = state == MqttConnectionStateEx.connected ||
-        state == MqttConnectionStateEx.connecting;
-    return SettingsSection(
-      title: 'MQTT',
-      enabled: mqtt.isEnabled,
-      onToggle: (v) => mqtt.isEnabled = v,
-      settings: [
-        SettingStatus(
-          title: 'MQTT status',
-          status: switch (state) {
-            MqttConnectionStateEx.connected => 'Connected',
-            MqttConnectionStateEx.connecting => 'Connecting...',
-            MqttConnectionStateEx.error => mqtt.lastErrorMessage.isNotEmpty
-                ? mqtt.lastErrorMessage
-                : 'Connection error',
-            MqttConnectionStateEx.disconnected => 'Disconnected',
-          },
-        ),
-        SettingInputField(
-            title: 'Server IP',
-            initialValue: mqtt.server,
-            onChanged: (v) => mqtt.server = v),
-        SettingInputField(
-            title: 'Port',
-            initialValue: '${mqtt.port}',
-            onChanged: (v) => mqtt.port = int.tryParse(v)),
-        SettingInputField(
-            title: 'Username',
-            initialValue: mqtt.username,
-            onChanged: (v) => mqtt.username = v),
-        SettingInputField(
-            title: 'Password',
-            isPassword: true,
-            initialValue: mqtt.password,
-            onChanged: (v) => mqtt.password = v),
-        SettingSwitch(
-            title: 'Secure Connection',
-            value: mqtt.secureConnection,
-            onChanged: (v) => mqtt.secureConnection = v),
-        SettingInputField(
-            title: 'Field Number',
-            initialValue: mqtt.fieldNumber,
-            onChanged: (v) => mqtt.topicField = v),
-        SettingButton(
-          title: 'Connect to MQTT',
-          buttonText: busy ? 'Disconnect' : 'Connect',
-          onPressed: busy ? mqtt.disconnect : mqtt.connect,
         ),
       ],
     );

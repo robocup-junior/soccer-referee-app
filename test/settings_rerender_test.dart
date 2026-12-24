@@ -7,7 +7,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:rcj_scoreboard/models/game.dart';
-import 'package:rcj_scoreboard/services/mqtt.dart';
 import 'package:rcj_scoreboard/utils/ble_address.dart';
 import 'package:rcj_scoreboard/widgets/settings_widgets.dart';
 
@@ -37,8 +36,8 @@ void main() {
       await tester.pump();
     }
 
-    expect(tester.widget<TextField>(field).controller!.text,
-        'AA:BB:CC:DD:EE:FF');
+    expect(
+        tester.widget<TextField>(field).controller!.text, 'AA:BB:CC:DD:EE:FF');
     expect(stored, 'AA:BB:CC:DD:EE:FF');
   });
 
@@ -56,18 +55,5 @@ void main() {
     game.penaltyTime = 60;
 
     expect(notifications, 4);
-  });
-
-  testWidgets('MQTT switch setters bump switchesChanged', (tester) async {
-    SharedPreferences.setMockInitialValues({});
-    final mqtt = MqttService();
-    await tester.pump();
-    var bumps = 0;
-    mqtt.switchesChanged.addListener(() => bumps++);
-
-    mqtt.isEnabled = !mqtt.isEnabled;
-    mqtt.secureConnection = !mqtt.secureConnection;
-
-    expect(bumps, 2);
   });
 }

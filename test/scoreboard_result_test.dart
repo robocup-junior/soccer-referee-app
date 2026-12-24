@@ -3,8 +3,11 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:rcj_scoreboard/models/scoreboard_result.dart';
+import 'package:rcj_scoreboard/services/referee_link.dart';
 import 'package:rcj_scoreboard/services/scoreboard_result_service.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class _FakeHttpClient extends http.BaseClient {
   _FakeHttpClient(this.handler);
@@ -56,6 +59,8 @@ Future<void> _waitFor(
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   group('ScoreboardMatchConfig parsing', () {
     test('an unrecognised home_side falls through to side_order', () {
       ScoreboardMatchConfig parse(Map<String, dynamic> sides) =>
@@ -486,6 +491,84 @@ void main() {
     });
   });
 
+  group('server and tournament of a link', () {
+    final official = Uri.https('scoreboard.junior.robocup.org');
+    Uri? server(String? baseUrl) => parseRefereeLink(
+            Uri(
+                scheme: 'rcjrefmate',
+                host: 'r',
+                path: '/sel.secret',
+                queryParameters:
+                    baseUrl == null ? null : {'base_url': baseUrl}),
+            defaultBase: official)
+        ?.baseUri;
+
+    test('a link may name any http(s) server, reduced to its origin', () {
+      expect(server(null), official);
+      expect(server('https://scoreboard.junior.robocup.org:443/'), official);
+      expect(server('http://192.168.1.20:8017'),
+          Uri.parse('http://192.168.1.20:8017'));
+      expect(
+          server('https://${official.host}@evil.example:8443/a?b=c#d')
+              .toString(),
+          'https://evil.example:8443');
+    });
+
+    test('a link with an unusable server is refused', () {
+      for (final bad in ['', 'scores.example', 'ftp://scores.example', '::']) {
+        expect(server(bad), isNull, reason: '"$bad"');
+      }
+    });
+
+    test('a switch is reported once per change, also back to the official one',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      var tournament = 'Worlds';
+      http.Response respond(http.BaseRequest _) => http.Response(
+          jsonEncode({..._matchJson(), 'tournament_name': tournament}), 200);
+      final service =
+          ScoreboardResultService(httpClient: _FakeHttpClient(respond));
+      await service.initialize();
+      addTearDown(service.disposeService);
+
+      Future<(String, String)?> open(String? baseUrl,
+          {bool confirm = true, ScoreboardResultService? on}) async {
+        final target = on ?? service;
+        await target.handleDeepLink(Uri(
+            scheme: 'rcjrefmate',
+            host: 'r',
+            path: '/sel.secret',
+            queryParameters: baseUrl == null ? null : {'base_url': baseUrl}));
+        final change = target.pendingSwitch;
+        confirm
+            ? await target.confirmPendingMatch()
+            : target.cancelPendingMatch();
+        return change == null ? null : (change.server, change.tournament);
+      }
+
+      const test = 'http://192.168.1.20:8017';
+      expect(await open(null), (official.host, 'Worlds'));
+      expect(await open(null), isNull);
+      expect(await open(test, confirm: false), (test, 'Worlds'));
+      expect(await open(null), isNull, reason: 'the switch was cancelled');
+      expect(await open(test), (test, 'Worlds'));
+      tournament = 'Open';
+      expect(await open(test), (test, 'Open'));
+      tournament = '';
+      expect(await open(test), isNull);
+
+      await service.resetLinkedMatchAfterSubmission();
+      tournament = 'Open';
+      final restarted =
+          ScoreboardResultService(httpClient: _FakeHttpClient(respond));
+      await restarted.initialize();
+      addTearDown(restarted.disposeService);
+      expect(await open(test, on: restarted), isNull);
+      tournament = '';
+      expect(await open(null, on: restarted), (official.host, ''));
+    });
+  });
+
   group('ScoreboardResultService staging', () {
     test('handleDeepLink fetches pending config without committing token',
         () async {
@@ -514,6 +597,26 @@ void main() {
       expect(service.matchConfig?.matchCode, 'M-PENDING');
       expect(service.hasToken, isTrue);
       expect(service.statusMessage, 'Match loaded');
+    });
+
+    test('an endless answer of a linked server is not read to its end',
+        () async {
+      var sent = 0;
+      Stream<List<int>> endless() async* {
+        while (sent < 100) {
+          sent++;
+          yield List.filled(1 << 18, 0x20);
+        }
+      }
+
+      final service = ScoreboardResultService(
+          httpClient: MockClient.streaming(
+              (_, __) async => http.StreamedResponse(endless(), 200)));
+      await service.handleDeepLink(Uri.parse(
+          'rcjrefmate://r/a.b?base_url=http%3A%2F%2F127.0.0.1%3A8080'));
+      expect(service.pendingMatchConfig, isNull);
+      expect(service.statusMessage, contains('net'));
+      expect(sent, lessThan(10));
     });
 
     test('cancelPendingMatch preserves committed match', () {
