@@ -106,7 +106,7 @@ The app sends runs in the order in which they were created, and all waiting even
 
 ### Continuing on another phone
 
-When a link is opened and `live` is not `null`, the app shows score, clock and when the server last heard from the phone, and asks the referee whether to continue. "Continue" loads the match with that state and starts a new run with a `takeover`. "Start at 0:0" loads it as a new match without one. The app offers the same for an earlier run of its own that is no longer on its screen. After a takeover the robots are stopped until the referee starts them.
+When a link is opened and `live` is not `null`, the app shows score, clock and when the server last heard from the phone, and asks the referee whether to continue. "Continue" loads the match with that state and starts a new run with a `takeover`. "Start new" loads the match at 0:0 without one. The app offers the same for an earlier run of its own that is no longer on its screen. After a takeover the robots are stopped until the referee starts them.
 
 - Events that the first phone delivers later are kept but do not change the match in progress, because its run is no longer the current one. A goal it did not deliver before the takeover is missing on the second phone, and the referee has to add it.
 - A `goal_removed` for a goal of the earlier run has `goal_id: null`. Possible double goals of the earlier run are not asked about on the second phone.

@@ -162,7 +162,7 @@ class GamePrompts {
               context,
               title: 'Continue match in progress?',
               content: _EverySecond(() => _continueBody(config, live)),
-              cancelText: 'Start at 0:0',
+              cancelText: 'Start new',
               confirmText: 'Continue',
               confirmColor: Colors.green[600],
             );
