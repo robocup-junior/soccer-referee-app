@@ -292,7 +292,7 @@ extension GameScoreboard on Game {
     required bool awayConfirmed,
   }) async {
     final config = scoreboardResultService.matchConfig;
-    if (!_sb.canSubmit(config)) return false;
+    if (!_sb.canSubmit(config) || doubleGoals.isNotEmpty) return false;
     // The review captured its scores for one fixture revision; refuse a
     // same-code change (side swap / version bump) so a fresh review is opened.
     if (config?.signature != expectedSignature) return false;

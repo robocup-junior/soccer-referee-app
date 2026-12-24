@@ -73,6 +73,90 @@ class LiveEvent {
         ..sig = json['sig'] as String?;
 }
 
+/// A goal of the current run that was not removed, as it was when entered.
+class LiveGoal {
+  LiveGoal({
+    required this.id,
+    required this.at,
+    required this.gameMs,
+    required this.home,
+    required this.away,
+    required this.automatic,
+    this.confirmedAfter,
+  });
+
+  final String id;
+  final DateTime at;
+  final int gameMs;
+
+  /// Score after this goal.
+  final int home;
+  final int away;
+
+  /// Given by the no-show rule, not entered by the referee.
+  final bool automatic;
+
+  /// Id of the goal before this one, once the referee said that both count.
+  String? confirmedAfter;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'at': liveTimestamp(at),
+        'game_ms': gameMs,
+        'home': home,
+        'away': away,
+        'automatic': automatic,
+        'confirmed_after': confirmedAfter,
+      };
+
+  factory LiveGoal.fromJson(Map<String, dynamic> json) => LiveGoal(
+        id: json['id'] as String,
+        at: DateTime.parse(json['at'] as String),
+        gameMs: json['game_ms'] as int,
+        home: json['home'] as int,
+        away: json['away'] as int,
+        automatic: json['automatic'] as bool,
+        confirmedAfter: json['confirmed_after'] as String?,
+      );
+}
+
+/// Two goals of one side so close together that one may be a mistake. Both
+/// count until the referee removes one.
+class DoubleGoal {
+  const DoubleGoal(
+      {required this.side, required this.first, required this.second});
+
+  static const maxGap = Duration(milliseconds: 5000);
+
+  /// `home` or `away`.
+  final String side;
+  final LiveGoal first;
+  final LiveGoal second;
+
+  Duration get gap => second.at.difference(first.at).abs();
+
+  @override
+  bool operator ==(Object other) =>
+      other is DoubleGoal &&
+      other.first.id == first.id &&
+      other.second.id == second.id;
+
+  @override
+  int get hashCode => Object.hash(first.id, second.id);
+
+  /// The unresolved pairs in one side's [goals], which are in order.
+  static Iterable<DoubleGoal> among(String side, List<LiveGoal> goals) sync* {
+    LiveGoal? previous;
+    for (final goal in goals.where((g) => !g.automatic)) {
+      if (previous != null && goal.confirmedAfter != previous.id) {
+        final pair = DoubleGoal(side: side, first: previous, second: goal);
+        if (pair.gap <= maxGap) yield pair;
+      }
+      previous = goal;
+    }
+  }
+}
+
 /// Why the scoreboard takes no more events for a run.
 enum LiveStopReason {
   unauthorized,

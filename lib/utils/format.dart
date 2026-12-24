@@ -4,6 +4,12 @@ String _two(int n) => n.toString().padLeft(2, '0');
 String formatClock(int seconds) =>
     '${_two(seconds ~/ 60)}:${_two(seconds % 60)}';
 
+/// `hh:mm:ss` in the phone's local time.
+String formatTimeOfDay(DateTime time) {
+  final t = time.toLocal();
+  return '${_two(t.hour)}:${_two(t.minute)}:${_two(t.second)}';
+}
+
 /// Parse a remaining-time entry: plain nonnegative seconds ("123") or "mm:ss"
 /// with seconds in 0..59. Null for anything else so a typo is ignored.
 int? parseMmSs(String raw) {

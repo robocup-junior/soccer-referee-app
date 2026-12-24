@@ -66,7 +66,8 @@ While `running` is true the server may count `remaining_ms` down. It may count `
 | `clock_set` | `{"from_game_ms", "from_remaining_ms"}` | the referee corrects the time |
 | `stage_change` | `{"from"}` | half-time or second half. The break starts with `running: true` and has no `clock_start`. The second half starts stopped and a `clock_start` follows. |
 | `goal` | `{"side": "home"\|"away", "automatic"}` | `automatic` is true for no-show penalty goals |
-| `goal_removed` | `{"side", "goal_id"}` | the referee lowers a score. `goal_id` is the `id` of that team's latest `goal` not yet removed, or `null`. The server lowers nothing itself; `home` and `away` are the score. |
+| `goal_removed` | `{"side", "goal_id"}` | the referee lowers a score. `goal_id` is the `id` of that team's latest `goal` not yet removed, or `null`. When the referee resolves a possible double goal it is the goal they chose, which may be the earlier one. The server lowers nothing itself; `home` and `away` are the score. |
+| `goals_confirmed` | `{"goal_ids": ["<earlier goal id>", "<later goal id>"]}` | the referee says that both goals of a possible double goal count. Score and clock stay as they are. |
 | `robot_out` | `{"side", "robot": 1-5}` | a robot is taken off the field for the penalty time |
 | `robot_in` | `{"side", "robot": 1-5}` | its penalty time ends or is cleared |
 | `match_end` | `{"reason": "time"\|"ended_early"}` | full time. Sent instead of a `stage_change`. No robot counts as off the field afterwards, and no `robot_in` is sent for it. |
@@ -80,6 +81,22 @@ A run is one playing of the match on one phone. It is created with its first eve
 The app sends runs in the order in which they were created, and all waiting events of an older run before the first event of a newer one. The server treats the run it saw first most recently as the current one.
 
 Two phones scoring the same match separately is not covered here.
+
+### Possible double goals
+
+Both sides look for goals that may have been entered twice, with the same rule. The app does it on its own, so it also works offline.
+
+Two goals form a pair when all of this is true:
+
+- They are goals of the same side in the same run, and one is that side's next goal after the other. Goals of the other side in between change nothing.
+- Their `at` times are at most 5000 ms apart.
+- Neither is `automatic` and neither was removed. Such goals are skipped when looking for the next goal. After a removal the goals left are compared again, so two of them can form a new pair.
+
+Both goals count until the referee decides. Nothing is removed automatically. A repeated event (`duplicate`) is a resend and never a second goal.
+
+A pair is resolved by a `goal_removed` with the `goal_id` of one of its goals, or by a `goals_confirmed` with both. Either may come after `match_end`, in the same run, with the state of the ended match.
+
+During the match the app shows a small notice that blocks nothing. The app does not submit the result while a pair is open, and open pairs survive a restart. If an organizer dismisses a pair on the scoreboard, the phone is not told and still asks the referee.
 
 ## Batch (app to server)
 
@@ -133,5 +150,6 @@ The server accepts late events until the end of the tournament's local day on wh
 | `lib/services/live_event_service.dart` | saved runs and events, state for the referee |
 | `lib/services/live_sender.dart` | socket, HTTPS, heartbeat, retries |
 | `lib/models/game_live.dart` | which match actions become events |
+| `lib/widgets/double_goal.dart` | notice, details and choice for possible double goals |
 
 Runs are kept in `SharedPreferences`, one key per run. Runs with undelivered events are dropped after 14 days, and with "Clear linked match" in Settings.

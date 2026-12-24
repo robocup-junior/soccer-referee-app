@@ -23,7 +23,7 @@ class _LiveRun {
     this.nextSeq = 1,
     this.lastGameMs = 0,
     this.stopReason,
-    Map<String, List<String>>? openGoals,
+    Map<String, List<LiveGoal>>? openGoals,
     List<LiveEvent>? waiting,
     List<Map<String, dynamic>>? rejected,
   })  : openGoals = openGoals ?? {'home': [], 'away': []},
@@ -42,8 +42,8 @@ class _LiveRun {
   int nextSeq;
   int lastGameMs;
   LiveStopReason? stopReason;
-  // Ids of the goals not removed yet, per side, latest last.
-  final Map<String, List<String>> openGoals;
+  // The goals not removed yet, per side, latest last.
+  final Map<String, List<LiveGoal>> openGoals;
   final List<LiveEvent> waiting;
   final List<Map<String, dynamic>> rejected;
 
@@ -58,7 +58,10 @@ class _LiveRun {
         'next_seq': nextSeq,
         'last_game_ms': lastGameMs,
         'stop_reason': stopReason?.name,
-        'open_goals': openGoals,
+        'open_goals': {
+          for (final MapEntry(:key, :value) in openGoals.entries)
+            key: [for (final g in value) g.toJson()],
+        },
         'waiting': [for (final e in waiting) e.toJson()],
         'rejected': rejected,
       };
@@ -76,7 +79,10 @@ class _LiveRun {
         stopReason: LiveStopReason.forReason(json['stop_reason'] as String?),
         openGoals: {
           for (final side in ['home', 'away'])
-            side: [...(json['open_goals'][side] as List).cast<String>()],
+            side: [
+              for (final g in json['open_goals'][side] as List)
+                LiveGoal.fromJson(g as Map<String, dynamic>),
+            ],
         },
         waiting: [
           for (final e in json['waiting'] as List)
@@ -124,6 +130,14 @@ class LiveEventService with ChangeNotifier implements LiveEventSource {
   /// Game time of the last event of the current run.
   int? get lastGameMs => _current?.lastGameMs;
 
+  /// Goals of the current run that may have been entered twice, in the order
+  /// they were entered.
+  List<DoubleGoal> get doubleGoals => [
+        for (final MapEntry(:key, :value)
+            in _current?.openGoals.entries ?? const [])
+          ...DoubleGoal.among(key, value),
+      ]..sort((a, b) => a.second.at.compareTo(b.second.at));
+
   int get waitingCount => _runs.fold(0, (n, r) => n + r.waiting.length);
   int get rejectedCount => _runs.fold(0, (n, r) => n + r.rejected.length);
 
@@ -162,6 +176,8 @@ class LiveEventService with ChangeNotifier implements LiveEventSource {
     _changed();
   }
 
+  /// Add an event to the current run. A `goal_removed` without a `goal_id`
+  /// takes that side's latest goal.
   void record({
     required String matchCode,
     required String baseUrl,
@@ -173,10 +189,28 @@ class LiveEventService with ChangeNotifier implements LiveEventSource {
   }) {
     final run = _runFor(matchCode, baseUrl, token);
     final id = _uuid.v4();
-    final goals = run.openGoals[data['side']];
-    if (type == 'goal') goals!.add(id);
-    if (type == 'goal_removed') {
-      data = {...data, 'goal_id': goals!.isEmpty ? null : goals.removeLast()};
+    switch (type) {
+      case 'goal':
+        run.openGoals[data['side']]!.add(LiveGoal(
+          id: id,
+          at: DateTime.parse(liveTimestamp(at)),
+          gameMs: state.gameMs,
+          home: state.home,
+          away: state.away,
+          automatic: data['automatic'] as bool,
+        ));
+      case 'goal_removed':
+        final goals = run.openGoals[data['side']]!;
+        final goalId = data['goal_id'] ?? goals.lastOrNull?.id;
+        goals.removeWhere((g) => g.id == goalId);
+        data = {...data, 'goal_id': goalId};
+      case 'goals_confirmed':
+        final [first, second] = data['goal_ids'] as List<String>;
+        run.openGoals.values
+            .expand((goals) => goals)
+            .where((g) => g.id == second)
+            .firstOrNull
+            ?.confirmedAfter = first;
     }
     final seq = run.nextSeq++;
     run.lastGameMs = state.gameMs;

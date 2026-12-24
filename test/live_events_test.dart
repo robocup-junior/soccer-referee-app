@@ -2,9 +2,10 @@
 import 'dart:convert';
 
 import 'package:cryptography/cryptography.dart';
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:rcj_scoreboard/main.dart';
 import 'package:rcj_scoreboard/models/game.dart';
 import 'package:rcj_scoreboard/models/live_event.dart';
 import 'package:rcj_scoreboard/models/module.dart';
@@ -112,8 +113,44 @@ void _record(LiveEventService service, String type,
           running: true,
           home: 0,
           away: 0),
-      data: type.startsWith('goal') ? const {'side': 'home'} : const {},
+      data: type.startsWith('goal')
+          ? {'side': 'home', if (type == 'goal') 'automatic': false}
+          : const {},
     );
+
+/// A goal entered [ms] after the first of a test.
+void _goalAt(LiveEventService service, int ms,
+        {String side = 'home', bool automatic = false}) =>
+    service.record(
+      matchCode: 'M1',
+      baseUrl: '$_baseUri',
+      token: 'token',
+      type: 'goal',
+      at: DateTime.utc(2026, 6, 30, 9).add(Duration(milliseconds: ms)),
+      state: LiveState(
+          stage: 'first_half',
+          gameMs: ms ~/ 1000 * 1000,
+          remainingMs: 600000,
+          running: true,
+          home: 0,
+          away: 0),
+      data: {'side': side, 'automatic': automatic},
+    );
+
+/// Milliseconds of the goals in each open pair.
+List<(int, int)> _pairs(LiveEventService service) {
+  int ms(LiveGoal g) =>
+      g.at.difference(DateTime.utc(2026, 6, 30, 9)).inMilliseconds;
+  return [for (final p in service.doubleGoals) (ms(p.first), ms(p.second))];
+}
+
+/// Store the match as linked, so that the next [Game] opens with it.
+Future<void> _storeMatch() async {
+  final prefs = await SharedPreferences.getInstance();
+  await prefs.setString('scoreboard_match_config', jsonEncode(_config()));
+  await prefs.setString('scoreboard_token', 'token');
+  await prefs.setString('scoreboard_base_url', '$_baseUri');
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -241,6 +278,50 @@ void main() {
       final events = _take(service);
       expect([for (final e in events.skip(2)) (e['data'] as Map)['goal_id']],
           [events[1]['id'], events[0]['id'], null]);
+    });
+
+    test('a possible double goal is at most 5000 ms apart', () {
+      final service = _service();
+      _goalAt(service, 0);
+      _goalAt(service, 5000);
+      _goalAt(service, 10001);
+      expect(_pairs(service), [(0, 5000)]);
+    });
+
+    test('goals of the other side and automatic goals are passed over', () {
+      final service = _service();
+      _goalAt(service, 0);
+      _goalAt(service, 1000, side: 'away');
+      _goalAt(service, 1500, automatic: true);
+      _goalAt(service, 2000);
+      _goalAt(service, 60000, automatic: true);
+      _goalAt(service, 60001);
+      expect(_pairs(service), [(0, 2000)]);
+    });
+
+    test('three quick goals are two pairs, and one after the middle is gone',
+        () {
+      final service = _service();
+      for (final ms in [0, 2000, 4000]) {
+        _goalAt(service, ms);
+      }
+      expect(_pairs(service), [(0, 2000), (2000, 4000)]);
+      service.record(
+        matchCode: 'M1',
+        baseUrl: '$_baseUri',
+        token: 'token',
+        type: 'goal_removed',
+        at: DateTime.now(),
+        state: const LiveState(
+            stage: 'first_half',
+            gameMs: 0,
+            remainingMs: 600000,
+            running: true,
+            home: 2,
+            away: 0),
+        data: {'side': 'home', 'goal_id': service.doubleGoals.first.second.id},
+      );
+      expect(_pairs(service), [(0, 4000)]);
     });
   });
 
@@ -444,6 +525,149 @@ void main() {
       expect([for (final e in events) e['seq']], [1, 2, 3]);
       expect(events.last['running'], isFalse);
       expect(events.last['game_ms'], greaterThanOrEqualTo(1000));
+      await tester.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets('possible double goal: both count', (tester) async {
+      final game = await _game(tester);
+      game.toggleTimer();
+      game.scoreGoal(game.teams.first);
+      game.scoreGoal(game.teams.first);
+      final pair = game.doubleGoals.single;
+      expect((pair.first.home, pair.second.home), (1, 2));
+      game.confirmDoubleGoal(pair);
+      expect(game.doubleGoals, isEmpty);
+      game.removeDoubleGoal(pair, pair.first); // resolved: changes nothing
+      await _settle(tester);
+
+      final events = _take(game.liveEvents);
+      expect(
+          _types(events), ['clock_start', 'goal', 'goal', 'goals_confirmed']);
+      expect(events.last['data'], {
+        'goal_ids': [events[1]['id'], events[2]['id']]
+      });
+      expect((events.last['home'], events.last['away']), (2, 0));
+      expect(events.last['running'], isTrue);
+      game.toggleTimer();
+      await tester.pump(const Duration(seconds: 1));
+    });
+
+    for (final first in [true, false]) {
+      testWidgets(
+          'possible double goal: the ${first ? 'earlier' : 'later'} one goes',
+          (tester) async {
+        final game = await _game(tester);
+        game.toggleTimer();
+        game.scoreGoal(game.teams.last);
+        game.scoreGoal(game.teams.last);
+        final pair = game.doubleGoals.single;
+        game.removeDoubleGoal(pair, first ? pair.first : pair.second);
+        expect(game.doubleGoals, isEmpty);
+        expect(game.teams.last.score, 1);
+        await _settle(tester);
+        final events = _take(game.liveEvents);
+        expect(events.last['data'],
+            {'side': 'away', 'goal_id': events[first ? 1 : 2]['id']});
+        expect(events.last['away'], 1);
+        game.toggleTimer();
+        await tester.pump(const Duration(seconds: 1));
+      });
+    }
+
+    testWidgets(
+        'an open pair survives restarts and holds the result back until it is '
+        'resolved', (tester) async {
+      await _storeMatch();
+      var game = await _game(tester, disposeLater: false);
+      Future<void> restart() async {
+        game.persistence.flushNow();
+        await _settle(tester);
+        _take(game.liveEvents); // delivered: only the pair keeps the run
+        await tester.pump(const Duration(seconds: 2));
+        game.dispose();
+        await tester.pump(const Duration(seconds: 1));
+        game = Game(liveEvents: _service());
+        await _settle(tester);
+      }
+
+      Future<bool> submit() => game.submitScoreboardResult(
+          expectedSignature: game.buildScoreboardResultReview().signature,
+          homeGoals: game.teams.first.score,
+          awayGoals: 0,
+          homeConfirmed: true,
+          awayConfirmed: true);
+
+      game.toggleTimer();
+      game.scoreGoal(game.teams.first);
+      game.scoreGoal(game.teams.first);
+      final pair = game.doubleGoals.single;
+      final run = game.liveEvents.currentRunId;
+      await restart();
+      game.resumePendingMatch();
+      expect(game.doubleGoals, [pair]);
+
+      game.endMatchEarly();
+      await restart();
+      expect(game.needsScoreboardResultReview, isTrue);
+      expect(game.doubleGoals, [pair]);
+      expect(await submit(), isFalse);
+
+      game.confirmDoubleGoal(game.doubleGoals.single);
+      await _settle(tester);
+      final event = _take(game.liveEvents).single;
+      expect((event['type'], event['stage'], event['run']),
+          ('goals_confirmed', 'full_time', run));
+      await restart();
+      expect(game.doubleGoals, isEmpty);
+      expect(await submit(), isTrue);
+      await _settle(tester);
+      game.dispose();
+      await tester.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets(
+        'the notice leaves the match controls usable; the review asks first '
+        'and then shows the corrected score', (tester) async {
+      tester.view.physicalSize = const Size(1080, 2700);
+      tester.view.devicePixelRatio = 3;
+      addTearDown(tester.view.reset);
+      final game = await _game(tester);
+      await tester.pumpWidget(MyApp(game: game));
+      game.toggleTimer();
+      game.scoreGoal(game.teams.first);
+      game.scoreGoal(game.teams.first);
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('Possible double goal'), findsOneWidget);
+      expect(find.byType(ModalBarrier).hitTestable(), findsNothing);
+
+      await tester.tap(find.text('Possible double goal'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('1 : 0'), findsOneWidget);
+      expect(find.text('2 : 0'), findsOneWidget);
+      await tester.tap(find.text('Decide later'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(game.doubleGoals, hasLength(1));
+
+      game.endMatchEarly();
+      for (var i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 300));
+      }
+      expect(find.text('Both goals count'), findsOneWidget);
+      expect(find.textContaining('Submit'), findsNothing);
+      await tester.tap(find.text('Remove one goal'));
+      await tester.pump();
+      await tester.tap(find.text('Remove earlier goal'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(game.teams.first.score, 1);
+      expect(find.text('Both goals count'), findsNothing);
+      expect(find.textContaining('Submit'), findsWidgets);
+      expect(find.text('1'), findsWidgets);
+      expect(find.text('2'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
       await tester.pump(const Duration(seconds: 1));
     });
 

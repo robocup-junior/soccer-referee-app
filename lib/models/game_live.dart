@@ -72,9 +72,9 @@ extension GameLive on Game {
           : 'away';
 
   /// Change the score by one goal, from the panel, the editor or the no-show
-  /// rule.
+  /// rule. [goalId] names the goal to remove when it is not the latest.
   void _changeScore(Team team, int delta,
-      {bool stopRobots = false, bool automatic = false}) {
+      {bool stopRobots = false, bool automatic = false, String? goalId}) {
     final before = team.score;
     team.addScore(delta);
     _commandRobots(() {
@@ -85,8 +85,33 @@ extension GameLive on Game {
       final side = _liveSide(team);
       delta > 0
           ? _recordLive('goal', {'side': side, 'automatic': automatic})
-          : _recordLive('goal_removed', {'side': side});
+          : _recordLive('goal_removed', {'side': side, 'goal_id': goalId});
     });
+  }
+
+  /// Goals that may have been entered twice and still need the referee's
+  /// decision. The result cannot be submitted before that.
+  List<DoubleGoal> get doubleGoals =>
+      _liveConfig == null ? const [] : liveEvents.doubleGoals;
+
+  /// The team that scored both goals of [pair].
+  Team doubleGoalTeam(DoubleGoal pair) {
+    final (homeId, awayId) = _sideTeamIds(scoreboardResultService.matchConfig);
+    return _teamById(pair.side == 'home' ? homeId : awayId)!;
+  }
+
+  /// Both goals of [pair] count. Does nothing once the pair is resolved.
+  void confirmDoubleGoal(DoubleGoal pair) {
+    if (!doubleGoals.contains(pair)) return;
+    _recordLive('goals_confirmed', {
+      'goal_ids': [pair.first.id, pair.second.id]
+    });
+  }
+
+  /// Take back one [goal] of [pair]. Does nothing once the pair is resolved.
+  void removeDoubleGoal(DoubleGoal pair, LiveGoal goal) {
+    if (!doubleGoals.contains(pair)) return;
+    _changeScore(doubleGoalTeam(pair), -1, goalId: goal.id);
   }
 
   /// Run robot [commands], record the event about them, then the robots they
