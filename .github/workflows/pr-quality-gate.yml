@@ -108,6 +108,14 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
+      - name: Build debug APK
+        run: flutter build apk --debug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-apk
+          path: build/app/outputs/flutter-apk/app-debug.apk
+
       # KVM hardware acceleration — without it the x86_64 emulator boots far
       # slower (or falls back to ARM emulation). ubuntu-latest runners expose
       # /dev/kvm; this just opens its permissions to the runner user.
