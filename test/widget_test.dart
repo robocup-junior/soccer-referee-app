@@ -5,11 +5,14 @@
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:rcj_scoreboard/main.dart';
 import 'package:rcj_scoreboard/models/game.dart';
 import 'package:rcj_scoreboard/screens/home.dart';
+import 'package:rcj_scoreboard/screens/schedule_screen.dart';
+import 'package:rcj_scoreboard/services/account_service.dart';
 
 void main() {
   testWidgets('App builds and shows the Home screen',
@@ -26,5 +29,26 @@ void main() {
     await tester.pump();
 
     expect(find.byType(Home), findsOneWidget);
+  });
+
+  testWidgets('A tapped notification opens the schedule once, also over it',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.binding.setSurfaceSize(const Size(480, 1024));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(MyApp(game: Game()));
+    await tester.pump();
+    final account = tester.element(find.byType(Home)).read<AccountService>();
+
+    for (final path in ['/a/', '/b/']) {
+      account.openPath.value = path;
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byType(ScheduleScreen, skipOffstage: false), findsOneWidget);
+    }
+    tester.state<NavigatorState>(find.byType(Navigator)).pop();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byType(ScheduleScreen, skipOffstage: false), findsNothing);
   });
 }

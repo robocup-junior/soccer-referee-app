@@ -1,8 +1,8 @@
 name: PR Quality Gate
 
+# Every pull request, also one stacked on another branch.
 on:
   pull_request:
-    branches: [dev, main]
 
 concurrency:
   group: pr-${{ github.event.pull_request.number }}
@@ -33,6 +33,40 @@ jobs:
       - name: Build check
         run: flutter build bundle
 
+  # Android has the emulator job below; this is the only check that the iOS app
+  # still builds with every plugin before a release. Unsigned, so it needs no
+  # Apple account.
+  ios-build:
+    name: iOS Build Check
+    runs-on: macos-latest
+    needs: quality-gate
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.0'
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build without signing
+        run: flutter build ios --no-codesign
+
+      # The lockfiles can only be made on a Mac.
+      - name: Collect changed iOS project files
+        if: always()
+        run: git add -A ios && git diff --cached --binary > ios-project.patch
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-project-changes
+          path: ios-project.patch
+
   # On-device smoke test (integration_test/) on a headless Android emulator.
   # Gates the double-tap/single-tap safety invariant (CLAUDE.md #2) that the
   # headless `flutter test` above cannot exercise (real gesture arena + the
@@ -59,6 +93,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The runner's default Java is newer than this Gradle version accepts.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.44.0'
@@ -67,6 +107,14 @@ jobs:
 
       - name: Install dependencies
         run: flutter pub get
+
+      - name: Build debug APK
+        run: flutter build apk --debug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-apk
+          path: build/app/outputs/flutter-apk/app-debug.apk
 
       # KVM hardware acceleration — without it the x86_64 emulator boots far
       # slower (or falls back to ARM emulation). ubuntu-latest runners expose

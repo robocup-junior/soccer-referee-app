@@ -6,7 +6,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:provider/provider.dart';
 import 'package:rcj_scoreboard/models/game.dart';
+import 'package:rcj_scoreboard/screens/schedule_screen.dart';
 import 'package:rcj_scoreboard/screens/settings.dart';
+import 'package:rcj_scoreboard/services/account_service.dart';
 import 'package:rcj_scoreboard/services/ble_adapter_monitor.dart';
 import 'package:rcj_scoreboard/utils/colors.dart';
 import 'package:rcj_scoreboard/utils/format.dart';
@@ -32,6 +34,16 @@ class Home extends StatefulWidget {
 
 class _HomeState extends State<Home> {
   GamePrompts? _prompts;
+  late final AccountService _account;
+  bool _scheduleOpen = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _account = context.read<AccountService>();
+    _account.openPath.addListener(_openRequestedPage);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _openRequestedPage());
+  }
 
   @override
   void didChangeDependencies() {
@@ -44,7 +56,26 @@ class _HomeState extends State<Home> {
   @override
   void dispose() {
     _prompts?.uninstall();
+    _account.openPath.removeListener(_openRequestedPage);
     super.dispose();
+  }
+
+  /// A tapped notification; an open schedule takes the page itself.
+  void _openRequestedPage() {
+    final path = _account.openPath.value;
+    if (path == null || _scheduleOpen || !mounted) return;
+    _account.openPath.value = null;
+    _openSchedule(path);
+  }
+
+  Future<void> _openSchedule([String path = '/app/']) async {
+    if (_scheduleOpen) return;
+    final results = context.read<Game>().scoreboardResultService;
+    _scheduleOpen = true;
+    final matchLink = await Navigator.push<Uri>(
+        context, MaterialPageRoute(builder: (_) => ScheduleScreen(path: path)));
+    _scheduleOpen = false;
+    if (matchLink != null) await results.handleDeepLink(matchLink);
   }
 
   Future<void> _openSettings(Game game) async {
@@ -109,6 +140,12 @@ class _HomeState extends State<Home> {
             ),
           ),
           actions: [
+            IconButton(
+              icon: const Icon(Icons.calendar_month),
+              color: Colors.white,
+              tooltip: 'My schedule',
+              onPressed: _openSchedule,
+            ),
             IconButton(
               icon: const Icon(Icons.settings),
               color: Colors.white,
