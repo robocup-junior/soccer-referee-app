@@ -41,6 +41,7 @@ Cross-platform **Android + iOS (iPhone)** Flutter app (portrait-only) that contr
 | `lib/services/scoreboard_result_service.dart` | Deep-link fixture staging/commit, retrying result outbox |
 | `lib/services/referee_link.dart` | `parseRefereeLink`: https / `rcjrefmate://` link parsing |
 | `lib/services/live_event_service.dart`, `live_sender.dart`, `device_identity.dart` | Live events to the scoreboard: saved events, sending, signing (see `docs/ai/08_LIVE_EVENTS.md`) |
+| `lib/services/account_service.dart`, `push_service.dart`, `lib/screens/schedule_screen.dart` | "My schedule" web view, this phone's scoreboard token, push (see `docs/ai/09_ACCOUNT.md`) |
 | `lib/services/ble_bridge_service.dart` | BLE scoreboard bridge: `(topic,value)` publish, dedup queue, write-with-response ACK |
 | `lib/services/ios_mac_resolver.dart` | iOS batch-scan resolve loop; scans only between play, stops at kickoff |
 | `lib/services/match_state_store.dart` | Snapshot schema + tombstoned, coalesced prefs writes |

@@ -128,7 +128,7 @@ extension GameResume on Game {
     _pendingResume = null;
     final clock = savedClock(snapshot);
     final runs = clock.running && (clockRanOn || !clock.inHalf);
-    NotificationService.cancelAll();
+    NotificationService.cancelTimerAlerts();
     // The scoreboard knows the penalties being restored.
     _robotEventsHeld = true;
     persistence.suppress(() {
@@ -197,7 +197,7 @@ extension GameResume on Game {
   /// immediate kill can't re-offer the match).
   Future<void> discardPendingMatch() async {
     _pendingResume = null;
-    NotificationService.cancelAll();
+    NotificationService.cancelTimerAlerts();
     if (scoreboardResultService.matchConfig == null) _loadTimingDefaults();
     gameInit();
     setTeamToDefaultOrder();

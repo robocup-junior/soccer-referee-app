@@ -1,5 +1,7 @@
 String _two(int n) => n.toString().padLeft(2, '0');
 
+const _days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
 /// `mm:ss` clock display of a duration in seconds.
 String formatClock(int seconds) =>
     '${_two(seconds ~/ 60)}:${_two(seconds % 60)}';
@@ -44,11 +46,16 @@ String formatMatchDuration(int seconds) {
 String? formatLocalKickoff(DateTime? scheduledStart) {
   if (scheduledStart == null) return null;
   final dt = scheduledStart.toLocal();
-  const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
   const months = [
     'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', //
     'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
   ];
-  return '${days[dt.weekday - 1]} ${dt.day} ${months[dt.month - 1]} · '
+  return '${_days[dt.weekday - 1]} ${dt.day} ${months[dt.month - 1]} · '
       '${_two(dt.hour)}:${_two(dt.minute)}';
+}
+
+/// "Tue 14:05" in the phone's local time.
+String formatWeekdayTime(DateTime time) {
+  final t = time.toLocal();
+  return '${_days[t.weekday - 1]} ${_two(t.hour)}:${_two(t.minute)}';
 }
