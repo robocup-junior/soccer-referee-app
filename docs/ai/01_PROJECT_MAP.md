@@ -119,7 +119,7 @@ rcj_scoreboard/
 - `ChangeNotifier`, holds `String _name`, `String id` ('A' or 'B'), `List<Module> modules`, `int score`
 
 ### Live events — `lib/models/game_live.dart`, `lib/services/live_event_service.dart`, `lib/services/live_sender.dart`
-- A match opened from a scoreboard link sends goals, game time, clock start/stop, robots off/on the field and match end to the scoreboard over an encrypted connection
+- A match opened from a scoreboard link sends goals, game time, clock start/stop, robots off/on the field and match end to the scoreboard
 - Format, file roles and delivery rules: `08_LIVE_EVENTS.md`
 
 ### `BLEBridgeService` — `lib/services/ble_bridge_service.dart`
@@ -136,7 +136,7 @@ rcj_scoreboard/
   "Connecting…" while autoConnect retries; `bleDisconnect()` clears it to break a stuck
   loop. **Phone-side launch auto-connect was intentionally removed** (referees swap
   phones between games) — only GATT-level `autoConnect:true` remains.
-- `Game` publishes to the bridge via `_broadcastScore()` and `broadcastFullState()`.
+- `Game` publishes to the bridge via `broadcastScore()`.
   The bridge does not depend on live events and works without a scoreboard link.
 - **Fully separate from the robot START/STOP path** — never awaited on that path.
 

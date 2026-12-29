@@ -554,6 +554,7 @@ class ScoreboardResultService with ChangeNotifier {
   }
 
   bool _isCurrentFixture(ResultOutboxItem item) =>
+      _baseUri.toString() == item.baseUrl &&
       _matchConfig?.matchCode == item.matchCode &&
       _matchConfig?.version == item.version;
 

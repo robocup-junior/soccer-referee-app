@@ -69,21 +69,52 @@ void main() {
 
     await link('http://192.168.1.20:8017');
     expect(find.text('Switch server?'), findsOneWidget);
-    expect(find.textContaining('Worlds on http://192.168.1.20:8017'),
+    expect(find.textContaining('to the server http://192.168.1.20:8017'),
         findsOneWidget);
+    expect(find.text('Tournament: Worlds'), findsOneWidget);
     expect(find.textContaining('not encrypted'), findsOneWidget);
     await link('https://other.example');
 
     await tester.tap(find.text('Switch'));
     await tester.pumpAndSettle();
     expect(service.matchConfig, isNull);
-    expect(
-        find.textContaining('Worlds on https://other.example'), findsOneWidget);
+    expect(find.textContaining('to the server https://other.example'),
+        findsOneWidget);
 
     await tester.tap(find.text('Switch'));
     await tester.pumpAndSettle();
     expect(service.baseUri, Uri.parse('https://other.example'));
     expect(find.byType(AlertDialog), findsNothing);
+  });
+
+  testWidgets('the name of a tournament cannot hide the address of its server',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final game = Game();
+    addTearDown(game.dispose);
+    await tester.pumpWidget(MaterialApp(home: Builder(builder: (c) {
+      GamePrompts(game, c).install();
+      return const SizedBox();
+    })));
+    game.scoreboardResultService.debugApplyPendingMatchConfig(
+        ScoreboardMatchConfig.fromJson({
+          'match_code': 'M1',
+          'home_team': 'Blue',
+          'away_team': 'Red',
+          'tournament_name':
+              'Worlds on scoreboard.junior.robocup.org.${'\n\u202e' * 60}x',
+        }),
+        token: 'token',
+        baseUri: Uri.parse('http://evil.example'));
+    await tester.pumpAndSettle();
+
+    final name = find.textContaining('Tournament: Worlds');
+    expect(tester.widget<Text>(name).data,
+        'Tournament: Worlds on scoreboard.junior.robocup.org. x');
+    final top = tester.getTopLeft(name).dy;
+    for (final text in ['evil.example', 'not the official', 'not encrypted']) {
+      expect(tester.getTopLeft(find.textContaining(text)).dy, lessThan(top));
+    }
   });
 
   testWidgets(

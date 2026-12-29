@@ -197,7 +197,7 @@ Score adjustment (long-press → bottom sheet → +/- buttons):
 
 ## Live events flow
 
-A match opened from a scoreboard link sends live events to the scoreboard over an encrypted connection (WebSocket, or HTTPS when the socket is not available). Other matches send nothing.
+A match opened from a scoreboard link sends live events to the scoreboard (WebSocket, or HTTP requests when the socket is not available; encrypted when the server's address is `https`). Other matches send nothing.
 
 | Trigger | Event |
 |---|---|

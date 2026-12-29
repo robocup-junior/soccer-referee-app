@@ -317,16 +317,23 @@ class _LoadMatchDetails extends StatelessWidget {
         children: [
           if (change case final change?) ...[
             Text(
-                change.tournament.isEmpty
+                change.serverChanged
                     ? 'You are switching to the server ${change.server}.'
-                    : 'You are switching to tournament ${change.tournament} '
-                        'on ${change.server}.',
+                    : 'You are switching to another tournament on '
+                        '${change.server}.',
                 style: _heading),
             if (!change.official)
               _detail('⚠ This is not the official scoreboard server.',
                   warning: true),
             if (!change.encrypted)
               _detail('⚠ The connection is not encrypted.', warning: true),
+            // Text of that server: one line and last, so that it cannot push
+            // the address or the warnings out of sight.
+            if (change.tournament.isNotEmpty)
+              _detail(
+                  'Tournament: '
+                  '${change.tournament.replaceAll(RegExp(r'[\p{C}\p{Z}]+', unicode: true), ' ').trim()}',
+                  maxLines: 1),
             const Divider(height: 24, color: Colors.white24),
           ],
           Text('${config.homeTeamName} vs ${config.awayTeamName}',
@@ -346,9 +353,11 @@ class _LoadMatchDetails extends StatelessWidget {
     );
   }
 
-  Widget _detail(String line, {bool warning = false}) => Padding(
+  Widget _detail(String line, {bool warning = false, int? maxLines}) => Padding(
         padding: const EdgeInsets.only(top: 4),
         child: Text(line,
+            maxLines: maxLines,
+            overflow: maxLines == null ? null : TextOverflow.ellipsis,
             style: TextStyle(
               color: warning ? Colors.orangeAccent : Colors.white70,
               fontWeight: warning ? FontWeight.w600 : FontWeight.normal,

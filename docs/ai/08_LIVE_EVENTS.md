@@ -184,4 +184,4 @@ The server accepts late events until the end of the tournament's local day on wh
 | `lib/models/game_live.dart` | which match actions become events |
 | `lib/widgets/double_goal.dart` | notice, details and choice for possible double goals |
 
-Runs are kept in `SharedPreferences`, one key per run. Runs with undelivered events are dropped after 14 days, and with "Clear linked match" in Settings.
+Runs are kept in `SharedPreferences`, one key per run and one per waiting event, so that saving takes no longer when many events wait. Runs with undelivered events are dropped after 14 days, and with "Clear linked match" in Settings.
