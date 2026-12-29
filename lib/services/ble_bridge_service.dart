@@ -4,6 +4,7 @@ import 'dart:collection';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:rcj_scoreboard/models/bridge_message.dart';
+import 'package:rcj_scoreboard/services/ble_ops.dart';
 import 'package:rcj_scoreboard/services/error_messages.dart';
 import 'package:rcj_scoreboard/utils/ble_address.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -12,7 +13,8 @@ enum BridgeConnectionState { disconnected, connecting, connected, error }
 
 /// MQTT-over-BLE scoreboard bridge: a per-topic dedup queue drained with
 /// write-with-response (the ACK). Fully separate from robot control and never
-/// on its path. Like Module, the OS autoConnect owns reconnection while
+/// on its path; its operations go through `ble_ops.dart` so that a silent bridge
+/// cannot hold up a robot. Like Module, the OS autoConnect owns reconnection while
 /// [_connectIntent] holds; every await re-checks the intent so a Cancel
 /// during setup can't be overwritten by a late continuation.
 class BleBridgeService extends ChangeNotifier {
@@ -90,7 +92,7 @@ class BleBridgeService extends ChangeNotifier {
               ? BridgeConnectionState.connecting
               : BridgeConnectionState.disconnected);
         } else if (state == BluetoothConnectionState.connected) {
-          _onConnected();
+          unawaited(afterOtherSetups(_onConnected));
         }
       });
       await device.connect(autoConnect: true, mtu: null);
@@ -159,7 +161,7 @@ class BleBridgeService extends ChangeNotifier {
     final bytes = msg.toBytes();
     for (var attempt = 1; attempt <= maxRetries; attempt++) {
       try {
-        await _txChar!.write(bytes, withoutResponse: false, timeout: 5);
+        await writeAndWait(_txChar!, bytes, const Duration(seconds: 5));
         return;
       } catch (e) {
         if (attempt == maxRetries) {
@@ -173,7 +175,7 @@ class BleBridgeService extends ChangeNotifier {
     if (!_connectIntent) return;
     try {
       try {
-        await _device?.requestMtu(247);
+        if (_device case final device?) await requestMtu(device, 247);
       } catch (e) {
         debugPrint('BleBridge: MTU request failed: $e');
       }
@@ -190,7 +192,7 @@ class BleBridgeService extends ChangeNotifier {
       }
       _lastErrorMessage = null;
       _setState(BridgeConnectionState.connected);
-      await _processQueue();
+      unawaited(_processQueue());
     } catch (e) {
       debugPrint('BleBridge: initialization error: $e');
       if (_connectIntent) {
@@ -223,7 +225,7 @@ class BleBridgeService extends ChangeNotifier {
   Future<bool> _discoverTxCharacteristic() async {
     final device = _device;
     if (device == null) return false;
-    final services = await device.discoverServices();
+    final services = await discoverServices(device);
     final service = services.where((s) => s.uuid == _serviceGuid).firstOrNull;
     if (service == null ||
         !service.characteristics.any((c) => c.uuid == _txGuid)) {

@@ -45,7 +45,9 @@ class ModuleButton extends StatelessWidget {
             child: Container(
               margin: const EdgeInsets.all(4),
               decoration: BoxDecoration(
-                color: module.isConnected
+                // Blue also for a connected robot that does not confirm: the
+                // app has no control over it either.
+                color: module.isAnswering
                     ? (module.isPlaying ? AppColors.green : AppColors.red)
                     : AppColors.blue,
                 borderRadius: BorderRadius.circular(10),

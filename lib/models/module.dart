@@ -3,8 +3,10 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:rcj_scoreboard/models/game.dart';
+import 'package:rcj_scoreboard/services/ble_ops.dart';
 import 'package:rcj_scoreboard/services/error_messages.dart';
 import 'package:rcj_scoreboard/services/match_state_store.dart';
+import 'package:rcj_scoreboard/services/robot_sender.dart';
 import 'package:rcj_scoreboard/utils/ble_address.dart';
 
 enum ModuleState { play, stop, damage, halfTime, fullTime }
@@ -69,7 +71,7 @@ class Module with ChangeNotifier {
   // Cancelling only drops the Dart listener (so reconnects don't stack
   // duplicates); it never turns the characteristic notification off.
   StreamSubscription<List<int>>? _rxSub;
-  BluetoothCharacteristic? _tx;
+  RobotSender? _sender;
   BluetoothCharacteristic? _rx;
 
   // ---- getters ----
@@ -81,6 +83,9 @@ class Module with ChangeNotifier {
   bool get isEnabled => _isEnabled;
   bool get isPlaying => _isPlaying;
   bool get isConnected => _isConnected;
+
+  /// Connected, and confirming what it is sent.
+  bool get isAnswering => _isConnected && (_sender?.isAnswering ?? true);
   bool get isConnecting => _connectIntent && !_isConnected;
   bool get isSearching => _isSearching;
 
@@ -190,10 +195,10 @@ class Module with ChangeNotifier {
     if (_state == ModuleState.halfTime) bleNotify();
   }
 
-  /// Simultaneous START (CLAUDE.md invariant #1): three fire-and-forget PLAY
-  /// frames, never awaited, then one acknowledged PLAY. With [clearPenalty]
-  /// false a penalised robot is (re)sent DAMAGE instead of PLAY.
-  void playAll({required bool clearPenalty}) async {
+  /// Simultaneous START (CLAUDE.md invariant #1): three PLAY frames, never
+  /// awaited. With [clearPenalty] false a penalised robot is (re)sent DAMAGE
+  /// instead of PLAY.
+  void playAll({required bool clearPenalty}) {
     _suppressNextRestoreNotify = false;
     _lastState = _state;
     if (!clearPenalty && _penaltyTime > 0) {
@@ -206,17 +211,13 @@ class Module with ChangeNotifier {
     _setPlaying(true);
     _penaltyTime = 0;
     _state = ModuleState.play;
-    for (var i = 0; i < 3; i++) {
-      bleSendPlayAll();
-      await Future.delayed(const Duration(milliseconds: 100));
-    }
-    bleSendPlay();
+    _command([BleMsgId.play.index], burst: 3);
     _game.persistence.markDirty();
   }
 
   /// Simultaneous STOP (invariant #1). A module parked in half-time/full-time
   /// is re-sent that state instead of STOP unless [force] is set.
-  void stopAll(bool removePenalty, {bool force = false}) async {
+  void stopAll(bool removePenalty, {bool force = false}) {
     if (removePenalty) _penaltyTime = 0;
     if (force) _lastState = ModuleState.stop;
     switch (_lastState) {
@@ -227,10 +228,7 @@ class Module with ChangeNotifier {
       default:
         _setPlaying(false);
         _state = ModuleState.stop;
-        for (var i = 0; i < 3; i++) {
-          bleSendStopAll();
-          await Future.delayed(const Duration(milliseconds: 100));
-        }
+        _command([BleMsgId.stop.index], burst: 3);
     }
     _game.persistence.markDirty();
   }
@@ -243,7 +241,7 @@ class Module with ChangeNotifier {
     if (_penaltyTime <= 0) {
       play();
     } else if (_penaltyTime % 10 == 0) {
-      bleSendDamage(_penaltyTime);
+      _commandDamage();
     }
   }
 
@@ -275,55 +273,45 @@ class Module with ChangeNotifier {
         _game.getScore(_teamId, oppositeTeam: true),
       ];
 
-  /// Write one frame; false when not connected or the write failed. Callers on
-  /// the START/STOP fan-out pass `timeout: 0` (fire-and-forget).
-  Future<bool> _write(List<int> frame, {int timeout = 15}) async {
-    if (!_isConnected) return false;
-    try {
-      await _tx?.write(frame, timeout: timeout);
-      return true;
-    } catch (e) {
-      if (timeout != 0) debugPrint('BLE write ${frame.first} failed: $e');
-      return false;
-    }
-  }
+  /// Give the robot a new state. Never awaited: see [RobotSender].
+  void _command(List<int> frame, {int burst = 1}) =>
+      _sender?.command(() => frame, burst: burst);
 
-  Future<bool> bleSendPlayAll() => _write([BleMsgId.play.index], timeout: 0);
-  Future<bool> bleSendStopAll() => _write([BleMsgId.stop.index], timeout: 0);
-  Future<bool> bleSendPlay() => _write([BleMsgId.play.index]);
-  Future<bool> bleSendStop() => _write([BleMsgId.stop.index]);
-  Future<bool> bleSendDamage(int seconds) =>
-      _write(_millisFrame(BleMsgId.damage, seconds));
-  Future<bool> bleSendHalfTime() =>
-      _write(_millisFrame(BleMsgId.halfBreak, _game.remainingTime));
-  Future<bool> bleSendGameOver() => _write(_scoreFrame(BleMsgId.gameOver));
-  Future<bool> bleSendName() => _write(
-      [BleMsgId.setName.index, ...name.padRight(2).substring(0, 2).codeUnits]);
+  void _commandDamage() =>
+      _sender?.command(() => _millisFrame(BleMsgId.damage, _penaltyTime));
 
-  Future<bool> bleSendScore() async {
-    if (!_isConnected) return false;
+  Future<void> bleSendName() async => _sender?.info(
+      'name',
+      () => [
+            BleMsgId.setName.index,
+            ...name.padRight(2).substring(0, 2).codeUnits
+          ]);
+
+  Future<void> bleSendScore() async {
+    if (!_isConnected) return;
     await Future.delayed(const Duration(milliseconds: 200));
-    return _write(_scoreFrame(BleMsgId.setScore));
+    await _sender?.info('score', () => _scoreFrame(BleMsgId.setScore));
   }
 
   /// Push the current match state to the robot.
-  void bleNotify() async {
+  void bleNotify() {
     if (_suppressNextRestoreNotify) {
       _suppressNextRestoreNotify = false;
-      await bleSendStop();
+      _command([BleMsgId.stop.index]);
       return;
     }
     switch (_state) {
       case ModuleState.play:
-        await bleSendPlay();
+        _command([BleMsgId.play.index]);
       case ModuleState.stop:
-        await bleSendStop();
+        _command([BleMsgId.stop.index]);
       case ModuleState.damage:
-        await bleSendDamage(_penaltyTime);
+        _commandDamage();
       case ModuleState.halfTime:
-        await bleSendHalfTime();
+        _sender?.command(
+            () => _millisFrame(BleMsgId.halfBreak, _game.remainingTime));
       case ModuleState.fullTime:
-        await bleSendGameOver();
+        _sender?.command(() => _scoreFrame(BleMsgId.gameOver));
     }
   }
 
@@ -384,6 +372,7 @@ class Module with ChangeNotifier {
     debugPrint('BLE $name: $state');
     if (state == BluetoothConnectionState.disconnected) {
       _isConnected = false;
+      _closeSender();
       // Status only: the OS autoConnect keeps retrying on the same GATT client
       // (invariant #5). Teardown of modules powered down for good is a one-shot
       // at full time (Game.disconnectInactiveModules), never per-disconnect:
@@ -400,17 +389,25 @@ class Module with ChangeNotifier {
       if (parsed != null) hardwareMac = parsed;
       _game.iosPairing.record(hardwareMac, macAddress);
       notifyListeners();
-      _initLink();
+      unawaited(afterOtherSetups(() => _initLink(device))
+          .catchError((Object e) => debugPrint('BLE $name: setup failed: $e')));
     }
+  }
+
+  void _closeSender() {
+    _sender?.close();
+    _sender = null;
   }
 
   static String? _macFromDevice(BluetoothDevice device) =>
       macFromAdvertisedName(device.platformName) ??
       macFromAdvertisedName(device.advName);
 
-  Future<void> _initLink() async {
-    final device = bleDevice!;
-    final services = await device.discoverServices();
+  Future<void> _initLink(BluetoothDevice device) async {
+    bool gone() => !_isConnected || bleDevice?.remoteId != device.remoteId;
+    if (gone()) return;
+    final services = await discoverServices(device);
+    if (gone()) return;
     final service = services.where((s) => s.uuid == _serviceGuid).firstOrNull;
     if (service == null) {
       bleDisconnect(reason: "Couldn't find robot service");
@@ -422,7 +419,7 @@ class Module with ChangeNotifier {
       bleDisconnect(reason: 'Robot is missing expected data channel');
       return;
     }
-    _tx = BluetoothCharacteristic(
+    final tx = BluetoothCharacteristic(
         remoteId: device.remoteId,
         serviceUuid: _serviceGuid,
         characteristicUuid: _txGuid);
@@ -431,16 +428,36 @@ class Module with ChangeNotifier {
         serviceUuid: _serviceGuid,
         characteristicUuid: _rxGuid);
     try {
-      await _rx!.setNotifyValue(true);
+      await enableNotifications(_rx!);
       // Replace the listener so reconnects don't stack duplicate handlers.
       await _rxSub?.cancel();
       _rxSub = _rx!.onValueReceived.listen(_handleReceivedData);
     } catch (e) {
       debugPrint('Error enabling RX notifications: $e');
     }
+    if (gone()) return;
+    _closeSender();
+    _sender = RobotSender(tx, onAnsweringChanged: _onAnsweringChanged);
+    unawaited(_greet(_sender!));
+  }
+
+  /// Name, score, then the match state, unless a START or STOP was newer.
+  Future<void> _greet(RobotSender sender) async {
     await bleSendName();
     await bleSendScore();
-    bleNotify();
+    if (identical(_sender, sender) && !sender.hasCommand) bleNotify();
+  }
+
+  void _onAnsweringChanged() {
+    if (!_isConnected) return;
+    bleStatus = isAnswering ? 'Connected' : 'Connected, no answer';
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _closeSender();
+    super.dispose();
   }
 
   /// Cancel connecting / disconnect. Also cancels the OS autoConnect retry loop
@@ -464,6 +481,7 @@ class Module with ChangeNotifier {
   }
 
   void _cancelLinkListeners() {
+    _closeSender();
     _connSub?.cancel();
     _rxSub?.cancel();
     _rxSub = null;

@@ -120,10 +120,9 @@ User double-taps "START ALL ROBOTS" or timer START button
   → game.toggleAllModules() or game.toggleTimer()
   → game.playAll(clearPenalties: …)
   → for each enabled module (NOT awaited):
-      module.playAll(clearPenalty: …) [async, NOT awaited]
+      module.playAll(clearPenalty: …)
         → state = play
-        → for i in 0..2: bleSendPlayAll() + 100ms delay [NOT awaited]
-        → bleSendPlay() [confirmed, NOT awaited]
+        → RobotSender.command(PLAY, burst: 3): frames at 0, 100 and 200 ms
 ```
 
 **Stop all modules:**
@@ -131,15 +130,17 @@ User double-taps "START ALL ROBOTS" or timer START button
 User double-taps "STOP ALL ROBOTS" or timer STOP button
   → game.stopAll(removePenalty)
   → for each enabled module (NOT awaited):
-      module.stopAll() [async, NOT awaited]
-        → for i in 0..2: bleSendStopAll() + 100ms delay [NOT awaited]
+      module.stopAll()
+        → RobotSender.command(STOP, burst: 3): frames at 0, 100 and 200 ms
 ```
 
 **Key property**: All module send sequences are launched as concurrent unawaited Futures. BLE writes to different devices execute in parallel at the OS level. This is the designed approach for near-simultaneous delivery.
 
 **Write semantics**:
-- `bleSendPlayAll()` / `bleSendStopAll()`: `write(..., timeout:0)` — write-without-response (no ACK)
-- `bleSendPlay()` / `bleSendStop()`: `write(...)` default timeout — write-with-response (ACK from BLE stack, not from robot)
+- flutter_blue_plus runs one operation at a time for all devices and holds its queue until the device answers or the limit (whole seconds) is over. With `timeout: 0` the queue is free as soon as the phone has taken the frame. All frames use that (`lib/services/ble_ops.dart`).
+- Every frame is a write with response. `RobotSender` hears the confirmations through `FlutterBluePlus.events.onCharacteristicWritten`, in the order in which the phone took the frames.
+- Android refuses a frame while the robot's last confirmation is missing; an iPhone lines it up. A refused command is offered again every 100 ms, and one that was taken but not confirmed after 500 ms, with at most four in line, until the robot confirms, the link ends or a newer command replaces it.
+- Service discovery of a robot that joins goes through `ble_ops.dart` too, one robot after the other, without holding the queue.
 
 ### Incoming BLE data
 Only one incoming message is handled:
@@ -239,9 +240,9 @@ Back button: intercepted by `PopScope(canPop: false)` → exit confirmation dial
 ## Critical invariants
 
 1. Robot START/STOP sends are non-awaited unawaited async calls — they fire in parallel.
-2. `timeout:0` on play/stop writes means write-without-response — no ACK, lowest latency.
-3. The 100ms delay between 3 retries is within each module's own send loop, not between modules.
+2. `timeout: 0` on every flutter_blue_plus operation keeps its one queue free, so a silent device delays no other one.
+3. The 100 ms between the 3 frames of a command are within each module's own sender, not between modules.
 4. `Game.playAll()` and `Game.stopAll()` iterate synchronously but do NOT await module calls.
 5. MQTT and score notifications must never be inserted into the robot command path.
-6. `bleSendScore()` has an intentional 200ms delay (line 228 of module.dart) — this is by design to avoid BLE write conflicts during reconnect initialization.
+6. `bleSendScore()` has an intentional 200ms delay — this is by design to avoid BLE write conflicts during reconnect initialization.
 7. Half-time and game-over commands have a 1-second delay (`Future.delayed(1s)`) after the stop commands — this is intentional to ensure stop is delivered before the special command.

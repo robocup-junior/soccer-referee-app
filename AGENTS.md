@@ -50,10 +50,11 @@ Do NOT run: `flutter build`, `flutter pub upgrade`, `adb`, `gradle assembleRelea
 ## BLE rules — READ CAREFULLY
 
 ### Robot module commands (DO NOT CHANGE THESE PATHS)
-- `bleSendPlayAll()` and `bleSendStopAll()` use `timeout:0` — fire-and-forget, no ACK
-- They are called from `Module.playAll()` and `Module.stopAll()` WITHOUT `await`
+- Every command goes through the module's own `RobotSender` WITHOUT `await`; its first frame leaves at once
 - `Game.playAll()` calls module methods WITHOUT `await` — this launches all module sends in parallel
-- **Never add `await`, synchronization, queues, or blocking logic to the robot command path**
+- A robot that does not confirm gets only its newest command again, until it confirms or the link ends
+- flutter_blue_plus has one queue for all devices: use it only with the limit 0, through `lib/services/ble_ops.dart`
+- **Never add `await`, blocking logic, or anything shared between robots to the robot command path**
 - **Never make robot sends wait for bridge ACKs or any external confirmation**
 
 ### BLE bridge (new feature — see `docs/ai/05_BLE_BRIDGE_FEATURE_PLAN.md`)
@@ -90,7 +91,7 @@ Do NOT run: `flutter build`, `flutter pub upgrade`, `adb`, `gradle assembleRelea
 6. Do NOT change files listed under "Files/areas not to touch" in the task
 
 ## Warning: things Codex must never do
-- Do not add blocking ACK/confirmation logic to `bleSendPlayAll()`, `bleSendStopAll()`, `bleSendPlay()`, or `bleSendStop()`
+- Do not make a robot command wait for a confirmation, neither its own nor another robot's
 - Do not change `onDoubleTap` to `onTap` anywhere in `lib/screens/home.dart`
 - Do not introduce any import of the BLE bridge service into `lib/models/module.dart` or `lib/models/game.dart`
 - Do not commit `android/key.properties` or any file containing credentials

@@ -99,20 +99,14 @@ rcj_scoreboard/
 
 ### `Module` — `lib/models/module.dart`
 - `ChangeNotifier` per-robot model
-- Owns: BLE connection state, `BluetoothDevice?`, the NUS TX/RX characteristics, `ModuleState`, penalty timer; every frame goes through one `_write(frame, {timeout})`
+- Owns: BLE connection state, `BluetoothDevice?`, the NUS TX/RX characteristics, `ModuleState`, penalty timer; every frame goes through its `RobotSender` (`lib/services/robot_sender.dart`), one per connection
 - BLE service UUID: `6E400001-B5A3-F393-E0A9-E50E24DCCA9E` (Nordic UART Service)
 - BLE TX characteristic: `6E400002-B5A3-F393-E0A9-E50E24DCCA9E`
 - BLE RX characteristic: `6E400003-B5A3-F393-E0A9-E50E24DCCA9E`
-- Key BLE send methods (all return `Future<bool>`):
-  - `bleSendPlayAll()` — `write([4], timeout:0)` — fire-and-forget PLAY
-  - `bleSendStopAll()` — `write([5], timeout:0)` — fire-and-forget STOP
-  - `bleSendPlay()` — `write([4])` — confirmed PLAY
-  - `bleSendStop()` — `write([5])` — confirmed STOP
-  - `bleSendDamage(int seconds)` — 5-byte penalty packet
-  - `bleSendHalfTime()` — 5-byte half-time packet with remaining-time millis
-  - `bleSendGameOver()` — 3-byte packet with scores
-  - `bleSendScore()` — 3-byte score packet (includes 200ms delay before send)
-  - `bleSendName()` — 3-byte name packet
+- What a robot is sent:
+  - commands (PLAY `[4]`, STOP `[5]`, penalty, half-time, game over): sent at once, repeated until the robot confirms; a newer command replaces an older one
+  - `bleSendScore()` (after 200 ms) and `bleSendName()`: sent when no command is waiting
+  - `isAnswering`: false once a robot has not confirmed for 500 ms; Home shows it blue and its settings say "Connected, no answer"
 
 ### `Team` — `lib/models/team.dart`
 - `ChangeNotifier`, holds `String _name`, `String id` ('A' or 'B'), `List<Module> modules`, `int score`
