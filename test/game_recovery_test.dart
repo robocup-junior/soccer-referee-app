@@ -440,6 +440,25 @@ void main() {
       game.dispose();
     });
 
+    testWidgets('home on the right: inspection rows cross the sides',
+        (tester) async {
+      final game = Game();
+      await settleLoad(tester);
+      game.scoreboardResultService.debugApplyMatchConfig(
+        ScoreboardMatchConfig.fromJson(configWithInspection(homeIsLeft: false)),
+        token: 'test-token',
+      );
+      await tester.pump();
+
+      final teamA = game.teams.firstWhere((t) => t.id == 'A');
+      final teamB = game.teams.firstWhere((t) => t.id == 'B');
+      expect(game.inspectionRobotsForTeam(teamB).map((r) => r.note),
+          ['', 'battery low']);
+      expect(game.inspectionRobotsForTeam(teamA).map((r) => r.status),
+          [InspectionStatus.missing]);
+      game.dispose();
+    });
+
     testWidgets('team-settings sheet renders the per-robot inspection section',
         (tester) async {
       final game = Game();
@@ -521,6 +540,21 @@ void main() {
         ActualModuleReport(
             robot: 1, mac: 'BB:BB:CC:DD:EE:02', connected: false),
       ]);
+
+      await tester.pump(const Duration(milliseconds: 1500));
+      game.dispose();
+    });
+
+    testWidgets('home on the right: modules are reported under the right team',
+        (tester) async {
+      final game = await refereeGame(tester, homeIsLeft: false);
+      fieldSlots(teamById(game, 'A'), ['aa:aa:cc:dd:ee:02']);
+      fieldSlots(teamById(game, 'B'), ['bb:bb:cc:dd:ee:01']);
+
+      final item = await submitCurrentReview(tester, game, 'M-MOD');
+
+      expect(item.actualHomeModules.map((m) => m.mac), ['BB:BB:CC:DD:EE:01']);
+      expect(item.actualAwayModules.map((m) => m.mac), ['AA:AA:CC:DD:EE:02']);
 
       await tester.pump(const Duration(milliseconds: 1500));
       game.dispose();
@@ -2235,6 +2269,36 @@ void main() {
       game.dispose();
     });
 
+    testWidgets('gate: empty match code is not eligible and no-ops',
+        (tester) async {
+      final game = await loadScoreboardFixture(tester, matchCode: '');
+
+      expect(game.canEndMatchEarly, isFalse);
+      game.endMatchEarly();
+
+      expect(game.currentStage, MatchStage.firstHalf);
+      expect(game.inGame, isFalse);
+      game.dispose();
+    });
+
+    testWidgets('a second end does not ask for the result again',
+        (tester) async {
+      final game = await loadScoreboardFixture(tester);
+      var reviewRequests = 0;
+      game.onRequestReviewScoreboardResult = () {
+        reviewRequests++;
+      };
+
+      game.endMatchEarly();
+      game.endMatchEarly();
+
+      expect(reviewRequests, 1);
+      expect(game.canEndMatchEarly, isFalse);
+
+      await tester.pump(const Duration(milliseconds: 1500));
+      game.dispose();
+    });
+
     testWidgets('mid first half stops the running clock and arms review',
         (tester) async {
       final game = await loadScoreboardFixture(tester);
@@ -2490,6 +2554,54 @@ void main() {
       expect(publishIndex, isNonNegative);
       expect(disconnectIndex, isNonNegative);
       expect(publishIndex, lessThan(disconnectIndex));
+
+      game.dispose();
+    });
+
+    testWidgets('a never-connected bridge is left alone at full time',
+        (tester) async {
+      final game = await loadScoreboardFixture(tester);
+      final log = <String>[];
+      final mqtt = _RecordingMqttService(log);
+      final bridge = _RecordingBleBridgeService(log);
+      bridge.connectionStateNotifier.value = BridgeConnectionState.disconnected;
+      game.mqttService = mqtt;
+      game.bleBridgeService = bridge;
+
+      game.endMatchEarly();
+      await pumpPastTransportTeardownDelay(tester);
+
+      expect(bridge.disconnectAfterDrainCalls, 0);
+      expect(mqtt.disconnectCalls, 1);
+
+      game.dispose();
+    });
+
+    testWidgets(
+        'after REPEAT the next full time releases bridge and MQTT again',
+        (tester) async {
+      final game = await loadScoreboardFixture(tester);
+      final log = <String>[];
+      final mqtt = _RecordingMqttService(log);
+      final bridge = _RecordingBleBridgeService(log);
+      bridge.connectionStateNotifier.value = BridgeConnectionState.connected;
+      game.mqttService = mqtt;
+      game.bleBridgeService = bridge;
+
+      game.endMatchEarly();
+      await pumpPastTransportTeardownDelay(tester);
+      game.toggleTimer();
+      expect(game.currentStage, MatchStage.firstHalf);
+
+      bridge.connectionStateNotifier.value = BridgeConnectionState.connected;
+      mqtt.connectionStateNotifier.value = MqttConnectionStateEx.connected;
+      game.endMatchEarly();
+      await pumpPastTransportTeardownDelay(tester);
+
+      expect(bridge.connectionStateNotifier.value,
+          BridgeConnectionState.disconnected);
+      expect(mqtt.connectionStateNotifier.value,
+          MqttConnectionStateEx.disconnected);
 
       game.dispose();
     });
