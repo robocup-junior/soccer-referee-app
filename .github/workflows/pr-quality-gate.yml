@@ -4,6 +4,9 @@ name: PR Quality Gate
 on:
   pull_request:
 
+permissions:
+  contents: read
+
 concurrency:
   group: pr-${{ github.event.pull_request.number }}
   cancel-in-progress: true
@@ -58,14 +61,15 @@ jobs:
 
       # The lockfiles can only be made on a Mac.
       - name: Collect changed iOS project files
-        if: always()
+        if: ${{ !cancelled() }}
         run: git add -A ios && git diff --cached --binary > ios-project.patch
 
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: ${{ !cancelled() }}
         with:
           name: ios-project-changes
           path: ios-project.patch
+          retention-days: 14
 
   # On-device smoke test (integration_test/) on a headless Android emulator.
   # Gates the double-tap/single-tap safety invariant (CLAUDE.md #2) that the
@@ -115,6 +119,7 @@ jobs:
         with:
           name: app-debug-apk
           path: build/app/outputs/flutter-apk/app-debug.apk
+          retention-days: 14
 
       # KVM hardware acceleration — without it the x86_64 emulator boots far
       # slower (or falls back to ARM emulation). ubuntu-latest runners expose
