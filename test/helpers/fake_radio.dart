@@ -27,6 +27,8 @@ final class FakeRadio extends FlutterBluePlusPlatform {
     _now = now;
     this.phone = phone;
     silent.clear();
+    failing.clear();
+    slowToLeave.clear();
     received.clear();
     taken.clear();
     _up.clear();
@@ -38,6 +40,12 @@ final class FakeRadio extends FlutterBluePlusPlatform {
   late int Function() _now;
   late PhoneKind phone;
   final silent = <String>{};
+
+  /// Devices whose link takes 5 s to end.
+  final slowToLeave = <String>{};
+
+  /// Devices that answer their next frame with an error.
+  final failing = <String>{};
 
   /// Frames as they arrived at a device.
   final received = <Sent>[];
@@ -111,7 +119,8 @@ final class FakeRadio extends FlutterBluePlusPlatform {
       final waiting = _waiting[id];
       if (silent.contains(id) || waiting == null || waiting.isEmpty) return;
       final frame = waiting.removeAt(0);
-      received.add((ms: _now(), id: id, frame: frame));
+      final success = !failing.remove(id);
+      if (success) received.add((ms: _now(), id: id, frame: frame));
       _written.add(BmCharacteristicData(
           remoteId: DeviceIdentifier(id),
           primaryServiceUuid: null,
@@ -119,8 +128,8 @@ final class FakeRadio extends FlutterBluePlusPlatform {
           characteristicUuid: Guid(kNusTxCharUuid),
           instanceId: 0,
           value: frame,
-          success: true,
-          errorCode: 0,
+          success: success,
+          errorCode: success ? 0 : 133,
           errorString: ''));
       _deliver(id);
     });
@@ -138,7 +147,9 @@ final class FakeRadio extends FlutterBluePlusPlatform {
   @override
   Future<bool> disconnect(BmDisconnectRequest r) async {
     if (!_up.contains(r.remoteId.str)) return false;
-    Timer(const Duration(milliseconds: 5), () => _setUp(r.remoteId.str, false));
+    final id = r.remoteId.str;
+    Timer(Duration(milliseconds: slowToLeave.remove(id) ? 5000 : 5),
+        () => _setUp(id, false));
     return true;
   }
 

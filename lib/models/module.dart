@@ -72,6 +72,12 @@ class Module with ChangeNotifier {
   // duplicates); it never turns the characteristic notification off.
   StreamSubscription<List<int>>? _rxSub;
   RobotSender? _sender;
+
+  /// Counts the connections, so work for an earlier one stops.
+  int _link = 0;
+
+  /// A START, STOP or penalty came before this connection was set up.
+  bool _missedCommand = false;
   BluetoothCharacteristic? _rx;
 
   // ---- getters ----
@@ -85,7 +91,7 @@ class Module with ChangeNotifier {
   bool get isConnected => _isConnected;
 
   /// Connected, and confirming what it is sent.
-  bool get isAnswering => _isConnected && (_sender?.isAnswering ?? true);
+  bool get isAnswering => _isConnected && (_sender?.isAnswering ?? false);
   bool get isConnecting => _connectIntent && !_isConnected;
   bool get isSearching => _isSearching;
 
@@ -211,7 +217,7 @@ class Module with ChangeNotifier {
     _setPlaying(true);
     _penaltyTime = 0;
     _state = ModuleState.play;
-    _command([BleMsgId.play.index], burst: 3);
+    _command(() => [BleMsgId.play.index], burst: 3);
     _game.persistence.markDirty();
   }
 
@@ -228,7 +234,7 @@ class Module with ChangeNotifier {
       default:
         _setPlaying(false);
         _state = ModuleState.stop;
-        _command([BleMsgId.stop.index], burst: 3);
+        _command(() => [BleMsgId.stop.index], burst: 3);
     }
     _game.persistence.markDirty();
   }
@@ -274,11 +280,16 @@ class Module with ChangeNotifier {
       ];
 
   /// Give the robot a new state. Never awaited: see [RobotSender].
-  void _command(List<int> frame, {int burst = 1}) =>
-      _sender?.command(() => frame, burst: burst);
+  void _command(List<int> Function() frame, {int burst = 1}) {
+    if (_sender case final sender?) {
+      sender.command(frame, burst: burst);
+    } else {
+      _missedCommand = true;
+    }
+  }
 
   void _commandDamage() =>
-      _sender?.command(() => _millisFrame(BleMsgId.damage, _penaltyTime));
+      _command(() => _millisFrame(BleMsgId.damage, _penaltyTime));
 
   Future<void> bleSendName() async => _sender?.info(
       'name',
@@ -297,21 +308,20 @@ class Module with ChangeNotifier {
   void bleNotify() {
     if (_suppressNextRestoreNotify) {
       _suppressNextRestoreNotify = false;
-      _command([BleMsgId.stop.index]);
+      _command(() => [BleMsgId.stop.index]);
       return;
     }
     switch (_state) {
       case ModuleState.play:
-        _command([BleMsgId.play.index]);
+        _command(() => [BleMsgId.play.index]);
       case ModuleState.stop:
-        _command([BleMsgId.stop.index]);
+        _command(() => [BleMsgId.stop.index]);
       case ModuleState.damage:
         _commandDamage();
       case ModuleState.halfTime:
-        _sender?.command(
-            () => _millisFrame(BleMsgId.halfBreak, _game.remainingTime));
+        _command(() => _millisFrame(BleMsgId.halfBreak, _game.remainingTime));
       case ModuleState.fullTime:
-        _sender?.command(() => _scoreFrame(BleMsgId.gameOver));
+        _command(() => _scoreFrame(BleMsgId.gameOver));
     }
   }
 
@@ -372,6 +382,7 @@ class Module with ChangeNotifier {
     debugPrint('BLE $name: $state');
     if (state == BluetoothConnectionState.disconnected) {
       _isConnected = false;
+      _link++;
       _closeSender();
       // Status only: the OS autoConnect keeps retrying on the same GATT client
       // (invariant #5). Teardown of modules powered down for good is a one-shot
@@ -389,8 +400,7 @@ class Module with ChangeNotifier {
       if (parsed != null) hardwareMac = parsed;
       _game.iosPairing.record(hardwareMac, macAddress);
       notifyListeners();
-      unawaited(afterOtherSetups(() => _initLink(device))
-          .catchError((Object e) => debugPrint('BLE $name: setup failed: $e')));
+      unawaited(_setUp(device, ++_link));
     }
   }
 
@@ -403,8 +413,24 @@ class Module with ChangeNotifier {
       macFromAdvertisedName(device.platformName) ??
       macFromAdvertisedName(device.advName);
 
-  Future<void> _initLink(BluetoothDevice device) async {
-    bool gone() => !_isConnected || bleDevice?.remoteId != device.remoteId;
+  /// Make a new connection usable. Repeated while it lasts: without this the
+  /// robot gets no command.
+  Future<void> _setUp(BluetoothDevice device, int link) async {
+    _missedCommand = false;
+    while (link == _link) {
+      try {
+        return await afterOtherSetups(() => _initLink(device, link));
+      } catch (e) {
+        if (link != _link) return;
+        debugPrint('BLE $name: setup failed: $e');
+        _onAnsweringChanged();
+        await Future.delayed(const Duration(seconds: 1));
+      }
+    }
+  }
+
+  Future<void> _initLink(BluetoothDevice device, int link) async {
+    bool gone() => link != _link;
     if (gone()) return;
     final services = await discoverServices(device);
     if (gone()) return;
@@ -436,16 +462,20 @@ class Module with ChangeNotifier {
       debugPrint('Error enabling RX notifications: $e');
     }
     if (gone()) return;
-    _closeSender();
     _sender = RobotSender(tx, onAnsweringChanged: _onAnsweringChanged);
+    _onAnsweringChanged();
     unawaited(_greet(_sender!));
   }
 
-  /// Name, score, then the match state, unless a START or STOP was newer.
+  /// Name, score, then the match state. A START or STOP from the time of the
+  /// setup goes first, and a later one is newer than what this would send.
   Future<void> _greet(RobotSender sender) async {
+    if (_missedCommand) bleNotify();
     await bleSendName();
     await bleSendScore();
-    if (identical(_sender, sender) && !sender.hasCommand) bleNotify();
+    if (!identical(_sender, sender)) return;
+    if (!sender.hasCommand) bleNotify();
+    _suppressNextRestoreNotify = false;
   }
 
   void _onAnsweringChanged() {
@@ -474,13 +504,15 @@ class Module with ChangeNotifier {
     if (bleDevice == null) return;
     _cancelLinkListeners();
     try {
-      await bleDevice?.disconnect();
+      // Not queued: the library would hold its queue for up to 2 s.
+      await bleDevice?.disconnect(queue: false);
     } catch (e) {
       debugPrint('bleDisconnect error: $e');
     }
   }
 
   void _cancelLinkListeners() {
+    _link++;
     _closeSender();
     _connSub?.cancel();
     _rxSub?.cancel();
@@ -492,7 +524,7 @@ class Module with ChangeNotifier {
   /// a changed id with nothing derivable clears the stale MAC.
   void setBleDevice(BluetoothDevice? device, {String? hardwareMac}) {
     if (bleDevice != null) {
-      unawaited(bleDevice!.disconnect().catchError((Object e) {
+      unawaited(bleDevice!.disconnect(queue: false).catchError((Object e) {
         debugPrint('setBleDevice disconnect error: $e');
       }));
       _cancelLinkListeners();

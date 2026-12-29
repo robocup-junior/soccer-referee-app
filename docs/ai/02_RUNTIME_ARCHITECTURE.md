@@ -139,8 +139,8 @@ User double-taps "STOP ALL ROBOTS" or timer STOP button
 **Write semantics**:
 - flutter_blue_plus runs one operation at a time for all devices and holds its queue until the device answers or the limit (whole seconds) is over. With `timeout: 0` the queue is free as soon as the phone has taken the frame. All frames use that (`lib/services/ble_ops.dart`).
 - Every frame is a write with response. `RobotSender` hears the confirmations through `FlutterBluePlus.events.onCharacteristicWritten`, in the order in which the phone took the frames.
-- Android refuses a frame while the robot's last confirmation is missing; an iPhone lines it up. A refused command is offered again every 100 ms, and one that was taken but not confirmed after 500 ms, with at most four in line, until the robot confirms, the link ends or a newer command replaces it.
-- Service discovery of a robot that joins goes through `ble_ops.dart` too, one robot after the other, without holding the queue.
+- Android refuses a frame while the robot's last confirmation is missing; an iPhone lines it up. So a robot has at most one open frame on Android and four on an iPhone. Its next answer brings the newest command at once; a refused frame is offered again after 100 ms, and after 2 s an answer counts as lost. This goes on until the robot confirms, the link ends or a newer command replaces it.
+- Service discovery of a robot that joins goes through `ble_ops.dart` too, one robot after the other but at most 1 s behind another one, without holding the queue. It is repeated while the link lasts. Each connection has a number, so an earlier one's setup or sender cannot act on it.
 
 ### Incoming BLE data
 Only one incoming message is handled:
@@ -172,7 +172,7 @@ Timer tick (every 1 second, via Timer.periodic):
       module.notifyTimer()
         → _penaltyTime--
         → if penaltyTime == 0: module.play() [re-sends BLE PLAY]
-        → if penaltyTime % 10 == 0: bleSendDamage(penaltyTime) [update timer on robot]
+        → if penaltyTime % 10 == 0: _commandDamage(penaltyTime) [update timer on robot]
   mqttService.publishTime(_remainingTime)
   if _remainingTime <= 0: stage transition
 

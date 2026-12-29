@@ -14,9 +14,8 @@ class _Message {
   int burst;
   bool confirmed = false;
 
-  /// Steps since this message became the one to send, and since its last send.
+  /// Steps since this message became the one to send.
   int steps = 0;
-  int stepsSinceSent = 0;
   final settled = Completer<void>();
 
   void settle() {
@@ -42,7 +41,13 @@ class RobotSender {
 
   static const _every = Duration(milliseconds: 100);
   static const _patienceSteps = 5;
-  static const _mostInLine = 4;
+  static const _lostAfterSteps = 20;
+
+  /// Frames without an answer at a time: Android refuses a second one. An
+  /// iPhone lines them up, and a long line would hold up the newest command once
+  /// the robot is back.
+  static int get _mostOutstanding =>
+      defaultTargetPlatform == TargetPlatform.iOS ? 4 : 1;
 
   /// A robot that takes longer counts as not answering.
   static const patience = Duration(milliseconds: 500);
@@ -58,6 +63,7 @@ class RobotSender {
   /// confirm in this order, and a confirmation does not say what it is for.
   final _outstanding = <_Message>[];
   Timer? _timer;
+  int _stepsSinceSend = 0;
   bool _closed = false;
   bool _answering = true;
 
@@ -98,16 +104,15 @@ class RobotSender {
     if (message == null) return;
     _timer = Timer(_every, () {
       message.steps++;
-      message.stepsSinceSent++;
+      _stepsSinceSend++;
       _step();
     });
-    // Android refuses a frame until the robot has confirmed the last one, an
-    // iPhone lines it up: there a few are enough, or the line would hold up the
-    // next command once the robot is back.
-    final held = _outstanding.where((m) => identical(m, message)).length;
-    if (message.burst > 0 ||
-        held == 0 ||
-        (held < _mostInLine && message.stepsSinceSent >= _patienceSteps)) {
+    final due =
+        message.burst > 0 || !_outstanding.any((m) => identical(m, message));
+    // While the robot owes answers, sending more helps nobody, and its answer
+    // brings the newest command at once. After 2 s the answer may be lost.
+    if (due && _outstanding.length < _mostOutstanding ||
+        _stepsSinceSend >= _lostAfterSteps) {
       _send(message);
     }
     if (!message.confirmed && message.steps >= _patienceSteps) {
@@ -117,13 +122,15 @@ class RobotSender {
 
   Future<void> _send(_Message message) async {
     message.burst--;
-    message.stepsSinceSent = 0;
+    _stepsSinceSend = 0;
     _outstanding.add(message);
     try {
       await launchBle(() => _tx.write(message.frame(), timeout: 0));
+      // Android takes a frame only when the ones before it are answered.
+      final i = _outstanding.lastIndexOf(message);
+      if (_mostOutstanding == 1 && i > 0) _outstanding.removeRange(0, i);
     } catch (_) {
-      // Refused, mostly because the phone still waits for the robot's last
-      // confirmation. The next step tries again.
+      // Refused. The next step tries again.
       final i = _outstanding.lastIndexOf(message);
       if (i >= 0) _outstanding.removeAt(i);
     }

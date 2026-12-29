@@ -63,7 +63,10 @@ bool _same(List<int> a, List<int> b) => a.join(',') == b.join(',');
 
 void _onField(String what, Future<void> Function(_Field) body,
     {PhoneKind phone = PhoneKind.refuses, bool bridge = false}) {
-  testWidgets(what, (tester) async {
+  testWidgets(what,
+      variant: TargetPlatformVariant.only(phone == PhoneKind.linesUp
+          ? TargetPlatform.iOS
+          : TargetPlatform.android), (tester) async {
     SharedPreferences.setMockInitialValues({
       'game_num_players': 2,
       'mqtt_enabled': false,
@@ -192,7 +195,114 @@ void main() {
     final pressed = f.now();
     f.game.stopAll(true);
     await f.pass(10000);
-    expect(f.taken(2, pressed), 4);
+    expect(f.taken(2, pressed), lessThan(9));
+    // Many changes of mind do not make the line longer.
+    for (var i = 0; i < 10; i++) {
+      i.isEven ? f.game.playAll(clearPenalties: true) : f.game.stopAll(true);
+      await f.pass(400);
+    }
+    expect(f.taken(2, pressed), lessThan(12));
+    final back = f.now();
+    f.radio.answerAgain(_id(2));
+    await f.pass(1000);
+    expect(f.got(2, back).last, _stop);
+    expect(f.delay(1, _stop, pressed), lessThan(12));
+  });
+
+  for (final phone in PhoneKind.values) {
+    _onField('a failed write counts as no confirmation (phone ${phone.name})',
+        phone: phone, (f) async {
+      f.radio.failing.add(_id(2));
+      f.game.playAll(clearPenalties: true);
+      await f.pass(1000);
+      f.radio.failing.add(_id(2));
+      f.robots[1].bleSendScore();
+      await f.pass(202);
+      final pressed = f.now();
+      f.game.stopAll(true);
+      await f.pass(1000);
+      expect(f.delay(2, _stop, pressed), lessThan(150));
+      expect(f.got(2, pressed).where((g) => _same(g, _play)), isEmpty);
+      expect(f.robots[1].isAnswering, isTrue);
+    });
+  }
+
+  _onField('a silent robot delays another one that joins by 1 s at most',
+      (f) async {
+    f.radio.drop(_id(2));
+    f.radio.drop(_id(3));
+    f.radio.silent.add(_id(2));
+    await f.pass(50);
+    f.radio.returnToLink(_id(2));
+    f.radio.returnToLink(_id(3));
+    f.game.playAll(clearPenalties: true);
+    final joined = f.now();
+    await f.pass(5000);
+    expect(f.delay(3, _play, joined), lessThan(1500));
+  });
+
+  _onField(
+      'a robot whose setup failed gets its commands later on the same link',
+      (f) async {
+    f.radio.drop(_id(2));
+    f.radio.silent.add(_id(2));
+    await f.pass(50);
+    f.radio.returnToLink(_id(2));
+    f.game.playAll(clearPenalties: true);
+    await f.pass(16000);
+    expect(f.robots[1].isAnswering, isFalse);
+    expect(f.robots[1].bleStatus, 'Connected, no answer');
+    f.radio.answerAgain(_id(2));
+    await f.pass(2500);
+    expect(f.robots[1].isAnswering, isTrue);
+    final pressed = f.now();
+    f.game.stopAll(true);
+    await f.pass(200);
+    expect(f.delay(2, _stop, pressed), lessThan(12));
+  });
+
+  _onField('a robot that comes and goes is set up once for each link',
+      (f) async {
+    f.radio.silent.add(_id(3));
+    f.radio.drop(_id(3));
+    f.radio.returnToLink(_id(3));
+    for (var i = 0; i < 4; i++) {
+      f.radio.drop(_id(2));
+      await f.pass(50);
+      f.radio.returnToLink(_id(2));
+      await f.pass(50);
+    }
+    final back = f.now();
+    await f.pass(4000);
+    final names =
+        f.got(2, back).where((g) => g.first == BleMsgId.setName.index);
+    expect(names, hasLength(1));
+  });
+
+  _onField('a STOP while a robot is set up reaches it first', (f) async {
+    f.game.playAll(clearPenalties: true);
+    await f.pass(500);
+    f.radio.drop(_id(2));
+    await f.pass(50);
+    final back = f.now();
+    f.radio.returnToLink(_id(2));
+    await f.pass(20);
+    f.game.stopAll(true);
+    await f.pass(1000);
+    expect(f.got(2, back).first, _stop);
+    expect(f.got(2, back).where((g) => _same(g, _play)), isEmpty);
+  });
+
+  _onField('disconnecting a silent robot holds up no other', (f) async {
+    f.game.playAll(clearPenalties: true);
+    await f.pass(500);
+    f.radio.slowToLeave.add(_id(2));
+    f.robots[1].bleDisconnect();
+    await f.pass(50);
+    final pressed = f.now();
+    f.game.stopAll(true);
+    await f.pass(6000);
+    expect(f.delay(1, _stop, pressed), lessThan(50));
   });
 
   _onField('repeats end with the link, and the return brings the state',

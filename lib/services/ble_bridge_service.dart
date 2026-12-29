@@ -92,7 +92,7 @@ class BleBridgeService extends ChangeNotifier {
               ? BridgeConnectionState.connecting
               : BridgeConnectionState.disconnected);
         } else if (state == BluetoothConnectionState.connected) {
-          unawaited(afterOtherSetups(_onConnected));
+          _onConnected();
         }
       });
       await device.connect(autoConnect: true, mtu: null);
@@ -216,7 +216,7 @@ class BleBridgeService extends ChangeNotifier {
 
   Future<void> _safeDeviceDisconnect(String what) async {
     try {
-      await _device?.disconnect();
+      await _device?.disconnect(queue: false);
     } catch (e) {
       debugPrint('BleBridge: $what failed: $e');
     }
@@ -242,7 +242,7 @@ class BleBridgeService extends ChangeNotifier {
   @override
   void dispose() {
     _connSub?.cancel();
-    _device?.disconnect();
+    _device?.disconnect(queue: false);
     connectionStateNotifier.dispose();
     super.dispose();
   }

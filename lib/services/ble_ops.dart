@@ -11,15 +11,17 @@ import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 /// is free as soon as the phone has taken the operation; the answer is awaited
 /// here instead, per device.
 
-/// Hand [operation], called with a limit of 0, to the phone. True: it runs and
-/// its answer is still to come. False: it is finished. Throws when the phone
-/// refused it.
+/// Hand [operation], called with a limit of 0, to the phone. True: the phone
+/// took it, and the answer comes as an event. False: it is finished. Throws when
+/// the phone refused it.
 Future<bool> launchBle(Future<void> Function() operation) async {
   try {
     await operation();
     return false;
   } on FlutterBluePlusException catch (e) {
-    if (e.platform == ErrorPlatform.fbp &&
+    // An error of the platform here is an answer, and possibly that of an
+    // earlier operation: this one was taken all the same.
+    if (e.platform != ErrorPlatform.fbp ||
         e.code == FbpErrorCode.timeout.index) {
       return true;
     }
@@ -130,10 +132,16 @@ Future<void> writeAndWait(BluetoothCharacteristic characteristic,
 
 Future<void>? _lastSetup;
 
-/// Run [setup] of a new link after those started earlier: phones handle one
-/// service discovery at a time more reliably. Commands do not wait for it.
+/// Run [setup] of a new link after the one started before it: phones handle one
+/// service discovery at a time more reliably. A silent robot holds up the next
+/// one for 1 s at most, and commands to robots that are set up not at all.
 Future<void> afterOtherSetups(Future<void> Function() setup) {
-  final mine = _lastSetup?.then((_) => setup()) ?? setup();
+  final before = _lastSetup;
+  final mine = before == null
+      ? setup()
+      : before
+          .timeout(const Duration(seconds: 1), onTimeout: () {})
+          .then((_) => setup());
   late final Future<void> done;
   done = mine.then((_) {}, onError: (_) {}).whenComplete(() {
     if (identical(_lastSetup, done)) _lastSetup = null;
