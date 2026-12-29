@@ -27,8 +27,8 @@ class DeviceIdentity {
   String? get publicKey => _publicKey;
 
   /// Read or create the key pair. False when secure storage is unavailable;
-  /// a later call tries again. A failed read never makes a new key, so a
-  /// temporary failure cannot replace the phone's identity.
+  /// a later call tries again with the same key. A key that Android can no
+  /// longer decrypt, for example after a restore, is replaced by a new one.
   Future<bool> load() async {
     if (_publicKey != null) return true;
     final loading = _loading ??= _load();

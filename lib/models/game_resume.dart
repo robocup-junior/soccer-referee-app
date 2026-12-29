@@ -142,7 +142,6 @@ extension GameResume on Game {
         final snap = byId[module.moduleId];
         if (snap != null) module.restoreFromSnapshot(snap);
       }
-      _robotEventsHeld = false;
       if (useIosBleUuid) {
         // A slot saved while still awaiting its UUID: resume its resolution.
         for (final m in _enabledModules
@@ -158,6 +157,7 @@ extension GameResume on Game {
       broadcastScore();
     });
     _resumeLiveRun(snapshot, clockStopped: clock.running && !runs);
+    _robotEventsHeld = false;
     runs ? _catchUpClock() : persistence.flushNow();
     _notify();
   }

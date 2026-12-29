@@ -37,7 +37,7 @@
   - QR code displayed on module OLED
 
 ### 📡 Live Events to the Scoreboard
-- A match opened from a scoreboard link sends live events to that scoreboard over an encrypted connection
+- A match opened from a scoreboard link sends live events to that scoreboard, encrypted unless the server only offers `http`
 - Includes:
   - Goals and score
   - Game time, clock start and stop

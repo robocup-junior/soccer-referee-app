@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:rcj_scoreboard/models/live_event.dart';
@@ -47,6 +48,7 @@ class _LiveRun {
   final List<LiveEvent> waiting;
   final List<Map<String, dynamic>> rejected;
 
+  /// Without [waiting]: every event is saved under its own key.
   Map<String, dynamic> toJson() => {
         'id': id,
         'order': order,
@@ -62,7 +64,6 @@ class _LiveRun {
           for (final MapEntry(:key, :value) in openGoals.entries)
             key: [for (final g in value) g.toJson()],
         },
-        'waiting': [for (final e in waiting) e.toJson()],
         'rejected': rejected,
       };
 
@@ -84,10 +85,6 @@ class _LiveRun {
                 LiveGoal.fromJson(g as Map<String, dynamic>),
             ],
         },
-        waiting: [
-          for (final e in json['waiting'] as List)
-            LiveEvent.fromJson(e as Map<String, dynamic>),
-        ],
         rejected: [...(json['rejected'] as List).cast<Map<String, dynamic>>()],
       );
 }
@@ -107,6 +104,10 @@ class LiveEventService with ChangeNotifier implements LiveEventSource {
   }
 
   static const _runKeyPrefix = 'live_run_';
+  static const _eventKeyPrefix = 'live_event_';
+  static String _runKey(_LiveRun run) => '$_runKeyPrefix${run.id}';
+  static String _eventKey(_LiveRun run, LiveEvent event) =>
+      '$_eventKeyPrefix${run.id}_${event.seq}';
   static const _keepRuns = Duration(days: 14);
   // Five missed HTTPS heartbeats: long enough that one slow request over venue
   // Wi-Fi does not flicker the status.
@@ -118,7 +119,9 @@ class LiveEventService with ChangeNotifier implements LiveEventSource {
   SharedPreferences? _prefs;
   final List<_LiveRun> _runs = [];
   _LiveRun? _current;
-  final Set<_LiveRun> _unsaved = {};
+  // What to write under each key; null removes it.
+  final Map<String, Map<String, dynamic> Function()?> _unsaved = {};
+  bool _saving = false;
   bool _signing = false;
   bool _disposed = false;
 
@@ -164,19 +167,43 @@ class LiveEventService with ChangeNotifier implements LiveEventSource {
         debugPrint(
             'LiveEventService: dropping unreadable run: ${e.runtimeType}');
       }
-      unawaited(prefs.remove(key));
+      _write(key, null);
     }
+    _loadEvents(prefs, stored);
     stored.sort((a, b) => a.order.compareTo(b.order));
     if (stored.isNotEmpty) {
       for (final run in _runs) {
         run.order += stored.last.order;
-        _unsaved.add(run);
+        _saveRun(run);
       }
     }
     _runs.insertAll(0, stored);
-    _save();
+    _flush();
     retry();
     _changed();
+  }
+
+  void _loadEvents(SharedPreferences prefs, List<_LiveRun> stored) {
+    final runs = {for (final run in stored) run.id: run};
+    for (final key in prefs
+        .getKeys()
+        .where((k) => k.startsWith(_eventKeyPrefix))
+        .toList()) {
+      final run =
+          runs[key.substring(_eventKeyPrefix.length, key.lastIndexOf('_'))];
+      try {
+        run!.waiting.add(LiveEvent.fromJson(
+            jsonDecode(prefs.getString(key)!) as Map<String, dynamic>));
+      } catch (e) {
+        debugPrint(
+            'LiveEventService: dropping event without a run: ${e.runtimeType}');
+        _write(key, null);
+      }
+    }
+    for (final run in stored.where((r) => r.waiting.isNotEmpty)) {
+      run.waiting.sort((a, b) => a.seq.compareTo(b.seq));
+      run.nextSeq = max(run.nextSeq, run.waiting.last.seq + 1);
+    }
   }
 
   /// Add an event to the current run. A `goal_removed` without a `goal_id`
@@ -217,7 +244,7 @@ class LiveEventService with ChangeNotifier implements LiveEventSource {
     }
     final seq = run.nextSeq++;
     run.lastGameMs = state.gameMs;
-    run.waiting.add(LiveEvent(id: id, seq: seq, body: {
+    final event = LiveEvent(id: id, seq: seq, body: {
       'v': kLiveEventsVersion,
       'id': id,
       'match_code': matchCode,
@@ -228,8 +255,10 @@ class LiveEventService with ChangeNotifier implements LiveEventSource {
       ...state.toJson(),
       'user_id': null,
       'data': data,
-    }));
-    _save(run);
+    });
+    run.waiting.add(event);
+    _saveEvent(run, event);
+    _saveRun(run);
     unawaited(_sign());
     _changed();
   }
@@ -291,7 +320,7 @@ class LiveEventService with ChangeNotifier implements LiveEventSource {
       run
         ..token = token
         ..stopReason = null;
-      _save(run);
+      _saveRun(run);
       _sender.wake();
       _changed();
     }
@@ -317,20 +346,35 @@ class LiveEventService with ChangeNotifier implements LiveEventSource {
 
   void _drop(_LiveRun run) {
     _runs.remove(run);
-    _unsaved.remove(run);
-    unawaited(_prefs?.remove('$_runKeyPrefix${run.id}'));
+    _write(_runKey(run), null);
+    for (final event in run.waiting) {
+      _write(_eventKey(run, event), null);
+    }
   }
 
-  /// Save [run] in a microtask, so a burst of events is written once.
-  void _save([_LiveRun? run]) {
-    if (run != null) _unsaved.add(run);
-    if (_unsaved.isEmpty) return;
+  void _saveRun(_LiveRun run) => _write(_runKey(run), run.toJson);
+
+  void _saveEvent(_LiveRun run, LiveEvent event) =>
+      _write(_eventKey(run, event), event.toJson);
+
+  void _write(String key, Map<String, dynamic> Function()? json) {
+    _unsaved[key] = json;
+    _flush();
+  }
+
+  /// Write in a microtask, so a burst of events is written once. This runs
+  /// while robot commands leave: it must not grow with the waiting events.
+  void _flush() {
+    if (_saving) return;
+    _saving = true;
     scheduleMicrotask(() {
+      _saving = false;
       final prefs = _prefs;
       if (prefs == null) return;
-      for (final run in _unsaved) {
-        unawaited(prefs.setString(
-            '$_runKeyPrefix${run.id}', jsonEncode(run.toJson())));
+      for (final MapEntry(:key, value: json) in _unsaved.entries) {
+        unawaited(json == null
+            ? prefs.remove(key)
+            : prefs.setString(key, jsonEncode(json())));
       }
       _unsaved.clear();
     });
@@ -354,8 +398,12 @@ class LiveEventService with ChangeNotifier implements LiveEventSource {
           ..payload = payload
           ..sig = sig
           ..body = null;
+        final isFirst = run.key == null;
         run.key ??= key;
-        if (_runs.contains(run)) _save(run);
+        if (_runs.contains(run)) {
+          _saveEvent(run, event);
+          if (isFirst) _saveRun(run);
+        }
         _sender.wake();
       }
     } catch (e) {
@@ -414,9 +462,10 @@ class LiveEventService with ChangeNotifier implements LiveEventSource {
       final event = run.waiting.removeAt(index);
       if (result.isRejected) {
         run.rejected.add({'event': event.toJson(), 'reason': result.reason});
+        _saveRun(run);
       }
+      _write(_eventKey(run, event), null);
     }
-    _save(run);
     _changed();
   }
 
@@ -425,7 +474,7 @@ class LiveEventService with ChangeNotifier implements LiveEventSource {
     final run = _runs.where((r) => r.id == runId).firstOrNull;
     if (run == null) return;
     run.stopReason = reason;
-    _save(run);
+    _saveRun(run);
     _changed();
   }
 

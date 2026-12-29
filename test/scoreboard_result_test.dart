@@ -1062,6 +1062,34 @@ void main() {
       expect(service.statusMessage, isNot('✓ Submitted M-R'));
     });
 
+    test('a late result for the same fixture on another server is not this one',
+        () async {
+      final postGate = Completer<void>();
+      final client = _FakeHttpClient((request) async {
+        if (request.method == 'POST') {
+          await postGate.future;
+          return http.Response('{}', 200);
+        }
+        return http.Response('{}', 500);
+      });
+      final service = ScoreboardResultService(httpClient: client);
+      Future<void> load(String server) async => service.debugApplyMatchConfig(
+          ScoreboardMatchConfig.fromJson(_matchJson(matchCode: 'M-A')),
+          token: 'token',
+          baseUri: Uri.parse(server));
+      await load('http://127.0.0.1:8080');
+      await service.enqueueFinalResult(homeGoals: 1, awayGoals: 0);
+      await load('http://127.0.0.1:8081');
+      final status = service.statusMessage;
+
+      postGate.complete();
+      await _waitFor(
+        () => service.outbox.single.state == ResultSubmissionState.submitted,
+        reason: 'the late result was not recorded',
+      );
+      expect(service.statusMessage, status);
+    });
+
     test('a late failure for an old match does not relabel the current match',
         () async {
       final postGate = Completer<void>();

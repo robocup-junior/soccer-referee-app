@@ -13,7 +13,10 @@ import 'package:rcj_scoreboard/models/scoreboard_result.dart';
 import 'package:rcj_scoreboard/services/device_identity.dart';
 import 'package:rcj_scoreboard/services/live_event_service.dart';
 import 'package:rcj_scoreboard/services/live_sender.dart';
+import 'package:rcj_scoreboard/utils/ble_address.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+// ignore: depend_on_referenced_packages
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 
 class _Identity implements DeviceIdentity {
   bool available = true;
@@ -38,6 +41,17 @@ class _Sender implements LiveSender {
 
   @override
   void dispose() => lastAckAt.dispose();
+}
+
+class _CountingStore extends InMemorySharedPreferencesStore {
+  _CountingStore() : super.empty();
+  int bytes = 0;
+
+  @override
+  Future<bool> setValue(String valueType, String key, Object value) {
+    bytes += '$value'.length;
+    return super.setValue(valueType, key, value);
+  }
 }
 
 typedef _Json = Map<String, dynamic>;
@@ -196,6 +210,50 @@ void main() {
       expect(
           [for (final e in second) (e['match_code'], e['seq'])], [('M2', 1)]);
       expect(after.nextBatch(), isNull);
+    });
+
+    test('an answered event is gone for good, a refused one is not sent again',
+        () async {
+      final prefs = await SharedPreferences.getInstance();
+      final before = _service()..attach(prefs);
+      for (final type in ['clock_start', 'clock_stop', 'clock_start']) {
+        _record(before, type);
+      }
+      await pumpEventQueue();
+      final batch = before.nextBatch()!;
+      before.applyResults(batch.runId, [
+        LiveEventResult(id: batch.events[0].id, status: 'accepted'),
+        LiveEventResult(id: batch.events[1].id, status: 'rejected'),
+      ]);
+      await pumpEventQueue();
+
+      final after = _service()..attach(prefs);
+      expect((after.waitingCount, after.rejectedCount), (1, 1));
+      await pumpEventQueue();
+      expect(_take(after).single['seq'], 3);
+      after.clear();
+      await pumpEventQueue();
+      expect(prefs.getKeys().where((k) => k.startsWith('live_')), isEmpty);
+    });
+
+    test('saving an event takes no longer when many are waiting', () async {
+      final store = _CountingStore();
+      SharedPreferencesStorePlatform.instance = store;
+      SharedPreferences.resetStatic();
+      final service = _service()..attach(await SharedPreferences.getInstance());
+      Future<int> bytesOfOne() async {
+        store.bytes = 0;
+        _record(service, 'clock_start');
+        await pumpEventQueue();
+        return store.bytes;
+      }
+
+      final first = await bytesOfOne();
+      for (var i = 0; i < 200; i++) {
+        _record(service, 'clock_start');
+      }
+      await pumpEventQueue();
+      expect(await bytesOfOne(), lessThan(2 * first));
     });
 
     test('a resumed run continues its numbering', () async {
@@ -886,6 +944,36 @@ void main() {
       expect(find.text('2'), findsNothing);
       await tester.pumpWidget(const SizedBox());
       await tester.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets('resume on an iPhone continues the run, no second one begins',
+        (tester) async {
+      debugUseIosBleUuidOverride = true;
+      addTearDown(() => debugUseIosBleUuidOverride = null);
+      await _storeMatch();
+      var game = await _game(tester, disposeLater: false);
+      final [penalised, searching] =
+          game.teams[0].modules.where((m) => m.isEnabled).take(2).toList();
+      searching.applyPresetConfig('', '', hardwareMac: 'AA:BB:CC:DD:EE:FF');
+      game.toggleTimer();
+      penalised.penalty(60);
+      await _settle(tester);
+      await tester.pump(const Duration(seconds: 1));
+      final run = game.liveEvents.currentRunId;
+      expect(_types(_take(game.liveEvents)), ['clock_start', 'robot_out']);
+      await tester.pump(const Duration(seconds: 1));
+      game.dispose();
+      await tester.pump(const Duration(seconds: 1));
+
+      game = Game(liveEvents: _service());
+      await _settle(tester);
+      game.resumePendingMatch();
+      await _settle(tester);
+      expect(game.liveEvents.currentRunId, run);
+      expect(_types(_take(game.liveEvents)), isEmpty);
+      await tester.pump(const Duration(seconds: 1));
+      game.dispose();
+      await tester.pump(const Duration(seconds: 5));
     });
 
     testWidgets('robots get their commands before the event is recorded',
