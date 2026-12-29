@@ -63,7 +63,7 @@ BLE connection lifecycle per module:
 4. On connected event:
    ├── _isConnected = true
    └── _initLink() — discovers the NUS service, binds TX/RX, subscribes to RX
-       notifications, then bleSendName() + bleSendScore() + bleNotify()
+       notifications, then bleNotify() (match state first) + bleSendName() + bleSendScore()
 5. On disconnected event:
    ├── _isConnected = false
    └── bleStatus = _connectIntent ? 'Connecting...' : 'Disconnected'

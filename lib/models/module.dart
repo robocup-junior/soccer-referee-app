@@ -75,9 +75,6 @@ class Module with ChangeNotifier {
 
   /// Counts the connections, so work for an earlier one stops.
   int _link = 0;
-
-  /// A START, STOP or penalty came before this connection was set up.
-  bool _missedCommand = false;
   BluetoothCharacteristic? _rx;
 
   // ---- getters ----
@@ -279,13 +276,10 @@ class Module with ChangeNotifier {
         _game.getScore(_teamId, oppositeTeam: true),
       ];
 
-  /// Give the robot a new state. Never awaited: see [RobotSender].
+  /// Give the robot a new state. Never awaited: see [RobotSender]. Without a
+  /// connection nothing is sent; [_greet] brings the state of that moment.
   void _command(List<int> Function() frame, {int burst = 1}) {
-    if (_sender case final sender?) {
-      sender.command(frame, burst: burst);
-    } else {
-      _missedCommand = true;
-    }
+    _sender?.command(frame, burst: burst);
   }
 
   void _commandDamage() =>
@@ -416,7 +410,6 @@ class Module with ChangeNotifier {
   /// Make a new connection usable. Repeated while it lasts: without this the
   /// robot gets no command.
   Future<void> _setUp(BluetoothDevice device, int link) async {
-    _missedCommand = false;
     while (link == _link) {
       try {
         return await afterOtherSetups(() => _initLink(device, link));
@@ -464,18 +457,15 @@ class Module with ChangeNotifier {
     if (gone()) return;
     _sender = RobotSender(tx, onAnsweringChanged: _onAnsweringChanged);
     _onAnsweringChanged();
-    unawaited(_greet(_sender!));
+    unawaited(_greet());
   }
 
-  /// Name, score, then the match state. A START or STOP from the time of the
-  /// setup goes first, and a later one is newer than what this would send.
-  Future<void> _greet(RobotSender sender) async {
-    if (_missedCommand) bleNotify();
+  /// The match state first: a robot that drove on through a lost connection
+  /// must not wait for name and score to be stopped.
+  Future<void> _greet() async {
+    bleNotify();
     await bleSendName();
     await bleSendScore();
-    if (!identical(_sender, sender)) return;
-    if (!sender.hasCommand) bleNotify();
-    _suppressNextRestoreNotify = false;
   }
 
   void _onAnsweringChanged() {

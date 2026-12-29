@@ -293,6 +293,23 @@ void main() {
     expect(f.got(2, back).where((g) => _same(g, _play)), isEmpty);
   });
 
+  _onField('a STOP while a robot is away reaches it first', (f) async {
+    f.game.playAll(clearPenalties: true);
+    await f.pass(500);
+    f.radio.drop(_id(2));
+    await f.pass(50);
+    f.game.stopAll(true);
+    await f.pass(1000);
+    final back = f.now();
+    f.radio.returnToLink(_id(2));
+    await f.pass(2000);
+    final frames = f.got(2, back);
+    expect(frames.first, _stop);
+    expect(f.delay(2, _stop, back), lessThan(150));
+    expect(frames.map((g) => g.first),
+        containsAll([BleMsgId.setName.index, BleMsgId.setScore.index]));
+  });
+
   _onField('disconnecting a silent robot holds up no other', (f) async {
     f.game.playAll(clearPenalties: true);
     await f.pass(500);
@@ -321,7 +338,7 @@ void main() {
     final back = f.now();
     f.radio.returnToLink(_id(2));
     await f.pass(2000);
-    expect(f.got(2, back).last, _stop);
+    expect(f.got(2, back).first, _stop);
     expect(f.got(2, back).where((g) => _same(g, _play)), isEmpty);
   });
 

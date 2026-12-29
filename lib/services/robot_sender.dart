@@ -68,7 +68,6 @@ class RobotSender {
   bool _answering = true;
 
   bool get isAnswering => _answering;
-  bool get hasCommand => _command != null;
 
   /// The robot's new state. [burst] frames follow each other every 100 ms.
   void command(List<int> Function() frame, {int burst = 1}) {
