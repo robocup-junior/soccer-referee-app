@@ -304,6 +304,7 @@ class AccountService extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _sendPushToken(String token) => _quietly('push token', () async {
         final device = _device;
         if (device == null) return;
+        _pushWorks = false;
         final response = await _client
             .patch(_api(device, 'device'),
                 headers: {
@@ -320,8 +321,10 @@ class AccountService extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Read the calendar again, and catch up on what failed before.
   Future<void> refresh() async {
-    await refreshCalendar();
-    if (!_pushWorks) await _startPush();
+    await Future.wait([
+      refreshCalendar(),
+      if (!_pushWorks) _startPush(),
+    ]);
     await _revoke();
   }
 

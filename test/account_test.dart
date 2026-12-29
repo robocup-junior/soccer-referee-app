@@ -18,6 +18,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 class _FakePush extends PushService {
   int stops = 0;
   late ValueChanged<PushMessage> arrive;
+  late ValueChanged<String> renew;
 
   @override
   Future<String?> start(PushConfig config,
@@ -26,6 +27,7 @@ class _FakePush extends PushService {
       required onOpenPath,
       required onBackground}) async {
     arrive = onMessage;
+    renew = onToken;
     return 'fcm-${config.projectId}';
   }
 
@@ -204,6 +206,11 @@ void main() {
       requests.clear();
       await a.refresh();
       expect(requests.map((r) => r.method), ['GET']);
+
+      offline = true;
+      push.renew('fcm-new');
+      await pumpEventQueue();
+      expect(a.pushFailed, isTrue);
     });
 
     test('a path leads only to pages of the scoreboard', () async {
