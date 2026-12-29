@@ -21,7 +21,7 @@ PageLink classifyLink(Uri uri, Uri server) {
   if (uri.scheme == 'https' &&
       uri.host == server.host &&
       uri.port == server.port) {
-    final segments = uri.pathSegments.where((s) => s.isNotEmpty).toList();
+    final segments = _segments(uri);
     return segments.length == 2 && segments.first == 'r'
         ? PageLink.match
         : PageLink.stay;
@@ -30,6 +30,10 @@ PageLink classifyLink(Uri uri, Uri server) {
   return outside.contains(uri.scheme) ? PageLink.outside : PageLink.ignore;
 }
 
+// Not decoded: `pathSegments` throws on a broken percent sign.
+List<String> _segments(Uri uri) =>
+    uri.path.split('/').where((s) => s.isNotEmpty).toList();
+
 /// The link in the form the result service reads, naming the server it
 /// belongs to.
 Uri matchLinkFor(Uri uri, Uri server) => uri.scheme == 'rcjrefmate'
@@ -37,7 +41,7 @@ Uri matchLinkFor(Uri uri, Uri server) => uri.scheme == 'rcjrefmate'
     : Uri(
         scheme: 'rcjrefmate',
         host: 'r',
-        path: '/${uri.pathSegments.lastWhere((s) => s.isNotEmpty)}',
+        path: '/${_segments(uri).last}',
         queryParameters: {'base_url': '$server'},
       );
 
@@ -61,6 +65,7 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
   bool _busy = false;
   bool _left = false;
   String? _error;
+  Uri? _started;
 
   @override
   void initState() {
@@ -90,7 +95,7 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
     await controller.setNavigationDelegate(NavigationDelegate(
       onNavigationRequest: _navigate,
       onPageStarted: (url) {
-        final uri = Uri.tryParse(url);
+        final uri = _started = Uri.tryParse(url);
         if (uri != null && classifyLink(uri, _server) == PageLink.match) {
           _loadMatch(uri);
           return;
@@ -114,7 +119,8 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
             'connection.');
       },
       onHttpError: (e) {
-        final uri = e.response?.uri ?? e.request?.uri;
+        // iPhones do not say which page it was.
+        final uri = e.response?.uri ?? e.request?.uri ?? _started;
         if (uri?.path == '/app/' && e.response?.statusCode == 404) {
           _fail('${_server.host} has no sign-in for the app yet.');
         }
@@ -123,7 +129,7 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
     await controller.loadRequest(_resolve(widget.path));
   }
 
-  Uri _resolve(String path) => _server.resolve(path);
+  Uri _resolve(String path) => _account.pageUri(path);
 
   void _openRequested() {
     final path = _account.openPath.value;
@@ -297,9 +303,12 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
           return;
         }
         await _account.turnOn(session, token);
-        _say(_account.hasPush
-            ? 'Notifications are on.'
-            : 'This scoreboard sends no messages to phones yet.');
+        _say(!_account.hasPush
+            ? 'This scoreboard sends no messages to phones yet.'
+            : _account.pushFailed
+                ? 'This phone cannot receive messages yet. The app tries '
+                    'again when you open it.'
+                : 'Notifications are on.');
       });
 
   static String? _deviceToken((int, String)? reply) {

@@ -72,11 +72,15 @@ List<NextItemNotice> planNextItems(List<CalendarItem> items, DateTime now,
     final dayBefore = item.start.subtract(const Duration(days: 1));
     if (dayBefore.isAfter(from)) from = dayBefore;
     if (!until.isAfter(from)) continue;
+    final next = sorted.elementAtOrNull(i + 1);
+    // Shown by weekday, which is only clear within the same week.
+    final isNear = next != null &&
+        next.start.difference(item.start) < const Duration(days: 6);
     plan.add((
       from: from,
       until: until,
       item: item,
-      then: sorted.elementAtOrNull(i + 1),
+      then: isNear ? next : null,
     ));
     from = until;
   }

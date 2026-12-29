@@ -59,7 +59,7 @@ class AccountService extends ChangeNotifier with WidgetsBindingObserver {
       Uri.parse('https://scoreboard.junior.robocup.org');
   static const _serverKey = 'account_server';
   static const _pushKey = 'account_push_config';
-  static const _askedKey = 'account_notifications_asked';
+  static const _askedKey = 'account_notifications_asked_by';
   static const _deviceKey = 'account_device';
   static const _revokeKey = 'account_revoke';
   static const _timeout = Duration(seconds: 15);
@@ -74,7 +74,9 @@ class AccountService extends ChangeNotifier with WidgetsBindingObserver {
   Uri _server = officialServer;
   _Device? _device;
   PushConfig? _pushConfig;
-  String? _askedUser;
+  Set<String> _askedUsers = {};
+  bool _pushWorks = false;
+  Future<void>? _startingPush;
   bool _disposed = false;
   bool _matchRunning = false;
 
@@ -88,11 +90,17 @@ class AccountService extends ChangeNotifier with WidgetsBindingObserver {
   /// calendar read when the app opens.
   bool get hasPush => _pushConfig != null;
 
-  /// True when the referee has not answered for this person yet.
+  /// Notifications are on, but the scoreboard has no push address of this
+  /// phone. [refresh] tries again.
+  bool get pushFailed => notificationsOn && hasPush && !_pushWorks;
+
+  /// True when the referee has not answered for this person yet. An iPhone has
+  /// nothing to turn on without push.
   bool shouldAsk(AccountSession session) =>
       session.userKey != null &&
       !notificationsOn &&
-      _askedUser != session.userKey;
+      (session.push != null || platform == 'android') &&
+      !_askedUsers.contains(session.userKey);
 
   late final Future<void> ready = _load();
 
@@ -103,7 +111,7 @@ class AccountService extends ChangeNotifier with WidgetsBindingObserver {
       final prefs = await SharedPreferences.getInstance();
       _server =
           parseServer(prefs.getString(_serverKey) ?? '') ?? officialServer;
-      _askedUser = prefs.getString(_askedKey);
+      _askedUsers = {...?prefs.getStringList(_askedKey)};
       _pushConfig = PushConfig.tryParse(_decode(prefs.getString(_pushKey)));
       _device = _parseDevice(_decode(await _storage.read(key: _deviceKey)));
       _notify();
@@ -117,7 +125,6 @@ class AccountService extends ChangeNotifier with WidgetsBindingObserver {
     await ready;
     if (_disposed) return;
     await NotificationService.reportLaunch();
-    await _startPush();
     await refresh();
   }
 
@@ -126,8 +133,18 @@ class AccountService extends ChangeNotifier with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) unawaited(refresh());
   }
 
-  void _open(String path) {
-    if (path.startsWith('/') && !path.startsWith('//')) openPath.value = path;
+  void _open(String path) => openPath.value = path;
+
+  /// The page [path] of the scoreboard. A path can come from another app that
+  /// imitates a notification, so anything that leads elsewhere opens the start.
+  Uri pageUri(String path) {
+    final start = _server.resolve('/app/');
+    final relative = Uri.tryParse(path);
+    if (relative == null) return start;
+    final page = _server.resolveUri(relative);
+    return page.scheme == _server.scheme && page.authority == _server.authority
+        ? page
+        : start;
   }
 
   /// Keep messages from covering the controls while the clock runs. Set from
@@ -165,7 +182,7 @@ class AccountService extends ChangeNotifier with WidgetsBindingObserver {
     await turnOff();
     _server = server;
     _pushConfig = null;
-    _askedUser = null;
+    _askedUsers = {};
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_serverKey, '$server');
     await prefs.remove(_pushKey);
@@ -197,17 +214,18 @@ class AccountService extends ChangeNotifier with WidgetsBindingObserver {
           await prefs.remove(_pushKey);
         }
       });
+      _pushWorks = false;
       await _startPush();
       _notify();
     }
   }
 
   Future<void> asked(AccountSession session) async {
-    _askedUser = session.userKey;
+    _askedUsers.add(session.userKey ?? '');
     _notify();
     await _quietly('asked', () async {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_askedKey, session.userKey ?? '');
+      await prefs.setStringList(_askedKey, [..._askedUsers]);
     });
   }
 
@@ -225,7 +243,6 @@ class AccountService extends ChangeNotifier with WidgetsBindingObserver {
               'token': device.token,
             })));
     _notify();
-    await _startPush();
     await refresh();
   }
 
@@ -244,13 +261,18 @@ class AccountService extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> _forgetDevice() async {
     _device = null;
+    _pushWorks = false;
     _notify();
     await _quietly('forget', () => _storage.delete(key: _deviceKey));
     await NotificationService.showNextItems(const []);
+    await NotificationService.cancelMessages();
     await _quietly('stop push', _push.stop);
   }
 
-  Future<void> _startPush() async {
+  Future<void> _startPush() =>
+      _startingPush ??= _start().whenComplete(() => _startingPush = null);
+
+  Future<void> _start() async {
     final config = _pushConfig;
     if (_device == null || config == null) return;
     await _quietly('start push', () async {
@@ -267,7 +289,8 @@ class AccountService extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _received(PushMessage message) {
-    if (platform == 'android' && message.title != null) {
+    // An iPhone shows messages itself, except while the clock runs.
+    if ((platform == 'android' || _matchRunning) && message.title != null) {
       unawaited(NotificationService.showMessage(
         title: message.title!,
         body: message.body ?? '',
@@ -290,11 +313,20 @@ class AccountService extends ChangeNotifier with WidgetsBindingObserver {
                 body: jsonEncode({'push_token': token}))
             .timeout(_timeout);
         await _checkToken(device, response);
+        if (_device != device) return;
+        _pushWorks = response.statusCode == 204;
+        _notify();
       });
 
-  /// Read the calendar again and update the permanent notification.
+  /// Read the calendar again, and catch up on what failed before.
   Future<void> refresh() async {
+    await refreshCalendar();
+    if (!_pushWorks) await _startPush();
     await _revoke();
+  }
+
+  /// Update the permanent notification from the scoreboard.
+  Future<void> refreshCalendar() async {
     final device = _device;
     if (device == null) return;
     await _quietly('calendar', () async {
@@ -325,7 +357,7 @@ class AccountService extends ChangeNotifier with WidgetsBindingObserver {
           final response = await _client
               .delete(_api(device, 'device'), headers: _authorization(device))
               .timeout(_timeout);
-          final done = response.statusCode < 500 && response.statusCode != 429;
+          final done = response.statusCode == 204 || response.statusCode == 401;
           if (!done) continue;
           await _saveRevocations([
             for (final d in await _revocations())
@@ -405,6 +437,6 @@ Future<void> refreshInBackground(RemoteMessage message) async {
   DartPluginRegistrant.ensureInitialized();
   final account = AccountService();
   await account.ready;
-  await account.refresh();
+  await account.refreshCalendar();
   account.dispose();
 }

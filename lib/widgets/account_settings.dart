@@ -36,9 +36,11 @@ class AccountSettingsSection extends StatelessWidget {
           title: 'Notifications',
           status: !account.notificationsOn
               ? 'Off'
-              : account.hasPush
-                  ? 'On'
-                  : 'Calendar only'),
+              : !account.hasPush
+                  ? 'Calendar only'
+                  : account.pushFailed
+                      ? 'Not connected yet'
+                      : 'On'),
       SettingButton(
         title: 'Use another scoreboard',
         buttonText: 'Change',

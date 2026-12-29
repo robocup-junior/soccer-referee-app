@@ -19,7 +19,9 @@ The app shows the scoreboard's own "My schedule" page. The referee signs in ther
 - The web view stays on the chosen scoreboard. Other https links open in the browser.
 - A match link (`/r/<token>/` or `rcjrefmate://r/…`) closes the page and goes through the same path as a link from outside the app, so its questions about other servers and tournaments still apply.
 - Nothing of Firebase starts before the referee turns notifications on.
-- While the match clock runs, messages arrive without sound and without covering the controls.
+- While the app is open and the match clock runs, messages arrive without sound and without covering the controls. They wait in the phone's notification list. While the app is in the background, the phone shows them as usual.
+- A path from a notification opens only on the chosen scoreboard, because another app can imitate a notification.
+- If the scoreboard did not accept this phone's push address, the app says so in Settings and tries again whenever it is opened.
 - START and STOP know nothing of all this.
 
 ## Endpoints
@@ -75,6 +77,8 @@ It shows the next item from a day before its start until ten minutes after it, o
 - iPhones have no permanent notifications.
 
 ## Setting up push
+
+**Not before the messages are encrypted:** Google and Apple can read the text of a message today. Encryption follows in a separate change on both sides. Until then, do not enter the Firebase values on the live scoreboard and do not put this version into the stores. `release.yml` publishes a signed app on GitHub with every push to `main`.
 
 The app contains no Firebase configuration; it comes from the scoreboard with `session/`. Needed once:
 

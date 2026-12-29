@@ -17,14 +17,17 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class _FakePush extends PushService {
   int stops = 0;
+  late ValueChanged<PushMessage> arrive;
 
   @override
   Future<String?> start(PushConfig config,
-          {required onToken,
-          required onMessage,
-          required onOpenPath,
-          required onBackground}) async =>
-      'fcm-${config.projectId}';
+      {required onToken,
+      required onMessage,
+      required onOpenPath,
+      required onBackground}) async {
+    arrive = onMessage;
+    return 'fcm-${config.projectId}';
+  }
 
   @override
   Future<void> showWhileOpen(bool show) async {}
@@ -40,12 +43,13 @@ AccountSession _session(String? user, {bool push = true}) =>
       'csrf_token': 'csrf',
       'push': push
           ? {
-              'android': {
-                'api_key': 'k',
-                'app_id': 'a',
-                'project_id': 'p',
-                'sender_id': 's'
-              }
+              for (final platform in ['android', 'ios'])
+                platform: {
+                  'api_key': 'k',
+                  'app_id': 'a',
+                  'project_id': 'p',
+                  'sender_id': 's'
+                }
             }
           : null,
     })!;
@@ -71,6 +75,7 @@ void main() {
       expect(of('mailto:a@example.org'), PageLink.outside);
       expect(of('javascript:alert(1)'), PageLink.ignore);
       expect(of('intent://x#Intent;end'), PageLink.ignore);
+      expect(of('https://test.example.org/a/%zz'), PageLink.stay);
     });
 
     test('a match link keeps its token and its server', () {
@@ -123,6 +128,17 @@ void main() {
       expect(plan[1].from, DateTime.utc(2027, 5, 3, 10));
     });
 
+    test('names the next item only within the same week', () {
+      List<String?> next(int day) => [
+            for (final n in planNextItems(
+                [_item('A', at(10)), _item('B', DateTime.utc(2027, 5, day))],
+                now))
+              n.then?.title
+          ];
+      expect(next(6), ['B', null]);
+      expect(next(8), [null, null]);
+    });
+
     test('names the second of two items at the same time', () {
       final plan = planNextItems([_item('A', at(10)), _item('B', at(10))], now);
       expect(plan.single.then?.title, 'B');
@@ -132,6 +148,7 @@ void main() {
   group('phone token', () {
     late List<http.Request> requests;
     late int status;
+    late int patchStatus;
     late bool offline;
     late _FakePush push;
 
@@ -140,6 +157,7 @@ void main() {
       FlutterSecureStorage.setMockInitialValues({});
       requests = [];
       status = 200;
+      patchStatus = 204;
       offline = false;
       push = _FakePush();
     });
@@ -150,7 +168,8 @@ void main() {
         client: MockClient((r) async {
           if (offline) throw http.ClientException('offline');
           requests.add(r);
-          return http.Response(jsonEncode({'items': []}), status);
+          return http.Response(jsonEncode({'items': []}),
+              r.method == 'PATCH' ? patchStatus : status);
         }),
       );
       await account.ready;
@@ -173,6 +192,67 @@ void main() {
       final again = await account();
       expect(again.notificationsOn, isTrue);
       expect(again.hasPush, isTrue);
+    });
+
+    test('a push address the scoreboard refused is offered again', () async {
+      patchStatus = 503;
+      final a = await turnedOn();
+      expect(a.pushFailed, isTrue);
+      patchStatus = 204;
+      await a.refresh();
+      expect(a.pushFailed, isFalse);
+      requests.clear();
+      await a.refresh();
+      expect(requests.map((r) => r.method), ['GET']);
+    });
+
+    test('a path leads only to pages of the scoreboard', () async {
+      final a = await account();
+      final own = AccountService.officialServer;
+      expect(a.pageUri('/soccer/my/?day=1'), own.resolve('/soccer/my/?day=1'));
+      for (final path in [
+        r'/\evil.example/login',
+        '//evil.example/',
+        'https://evil.example/',
+        'http://${own.host}/',
+        'javascript:alert(1)',
+        'https://[',
+      ]) {
+        expect(a.pageUri(path), own.resolve('/app/'), reason: path);
+      }
+    });
+
+    test('everybody on this phone is asked once', () async {
+      final a = await account();
+      await a.asked(_session('u1'));
+      await a.asked(_session('u2'));
+      final again = await account();
+      expect([
+        for (final user in ['u1', 'u2', 'u3']) again.shouldAsk(_session(user))
+      ], [
+        false,
+        false,
+        true
+      ]);
+    });
+
+    test('an iPhone is not asked when the scoreboard has no push', () async {
+      final a = await account();
+      final session = _session('u1', push: false);
+      expect(a.shouldAsk(session), isTrue);
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      expect(a.shouldAsk(session), isFalse);
+      debugDefaultTargetPlatformOverride = null;
+    });
+
+    test('a token counts as ended only when the scoreboard says so', () async {
+      final a = await turnedOn();
+      status = 404;
+      await a.turnOff();
+      status = 204;
+      requests.clear();
+      await a.refresh();
+      expect(requests.map((r) => r.method), ['DELETE']);
     });
 
     test('turning off without internet ends the token later', () async {
@@ -230,10 +310,42 @@ void main() {
     });
   });
 
+  test('an iPhone keeps a message that arrives while the clock runs', () async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    IOSFlutterLocalNotificationsPlugin.registerWith();
+    final shown = <Map<Object?, Object?>>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+            const MethodChannel('dexterous.com/flutter/local_notifications'),
+            (call) async {
+      if (call.method == 'show') shown.add(call.arguments as Map);
+      return call.method == 'initialize' ? true : null;
+    });
+    final push = _FakePush();
+    final account = AccountService(
+        push: push, client: MockClient((_) async => http.Response('', 204)));
+    await account.sessionSeen(_session('u1'));
+    await account.turnOn(_session('u1'), 'token');
+    const message = (title: 'Moved', body: 'Field 2', path: '/app/');
+    push.arrive(message);
+    await pumpEventQueue();
+    expect(shown, isEmpty);
+    account.matchRunning = true;
+    push.arrive(message);
+    await pumpEventQueue();
+    final ios = shown.single['platformSpecifics'] as Map;
+    expect((ios['presentList'], ios['presentBanner'], ios['presentSound']),
+        (true, false, false));
+    debugDefaultTargetPlatformOverride = null;
+  });
+
   group('notifications on Android', () {
     const channel = MethodChannel('dexterous.com/flutter/local_notifications');
     late List<MethodCall> calls;
     late List<int> pending;
+    var active = <Map<String, Object?>>[];
 
     setUp(() {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
@@ -248,7 +360,7 @@ void main() {
           'pendingNotificationRequests' => [
               for (final id in pending) {'id': id}
             ],
-          'getActiveNotifications' => <Map<String, Object?>>[],
+          'getActiveNotifications' => active,
           _ => null,
         };
       });
@@ -263,6 +375,25 @@ void main() {
     test('coming back to the app removes the timer alerts only', () async {
       await NotificationService.cancelTimerAlerts();
       expect(ids('cancel'), [10000, 20130, 30000]);
+      debugDefaultTargetPlatformOverride = null;
+    });
+
+    test('signing out removes the messages for that person', () async {
+      active = [
+        {'id': 0, 'channelId': 'scoreboard', 'tag': 'FCM-Notification:1'},
+        {'id': 60001, 'channelId': 'scoreboard'},
+        {'id': 50000, 'channelId': 'next_item'},
+      ];
+      await NotificationService.cancelMessages();
+      expect([
+        for (final c in calls)
+          if (c.method == 'cancel')
+            ((c.arguments as Map)['id'], (c.arguments as Map)['tag'])
+      ], [
+        (0, 'FCM-Notification:1'),
+        (60001, null)
+      ]);
+      active = [];
       debugDefaultTargetPlatformOverride = null;
     });
 

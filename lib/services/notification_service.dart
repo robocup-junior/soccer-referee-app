@@ -18,6 +18,7 @@ class NotificationService {
   static const _nextItemBase = 50000;
   static bool _isNextItem(int id) => id >= _nextItemBase && id < _messageBase;
   static const _messageBase = 60000;
+  static bool _isMessage(int id) => id >= _messageBase;
   static int _messages = 0;
 
   /// Called with the scoreboard path of a tapped notification.
@@ -130,16 +131,35 @@ class NotificationService {
           body,
           NotificationDetails(
               android: AndroidNotificationDetails(
-            _messageChannel.id,
-            _messageChannel.name,
-            channelDescription: _messageChannel.description,
-            importance: Importance.high,
-            priority: Priority.high,
-            silent: quietly,
-            styleInformation: BigTextStyleInformation(body),
-          )),
+                _messageChannel.id,
+                _messageChannel.name,
+                channelDescription: _messageChannel.description,
+                importance: Importance.high,
+                priority: Priority.high,
+                silent: quietly,
+                styleInformation: BigTextStyleInformation(body),
+              ),
+              iOS: DarwinNotificationDetails(
+                presentAlert: !quietly,
+                presentBanner: !quietly,
+                presentList: true,
+                presentSound: !quietly,
+              )),
           payload: path,
         );
+      });
+
+  /// Remove the scoreboard's messages, also those Firebase showed while the
+  /// app was closed: they were for the person who has just signed out.
+  static Future<void> cancelMessages() => _guard('cancelMessages', () async {
+        await initialize();
+        for (final n in await _plugin.getActiveNotifications()) {
+          final id = n.id;
+          if (id == null) continue;
+          if (n.channelId == _messageChannel.id || _isMessage(id)) {
+            await _plugin.cancel(id, tag: n.tag);
+          }
+        }
       });
 
   /// Replace the permanent notification with [plan]. Android only: each
@@ -177,7 +197,7 @@ class NotificationService {
         autoCancel: false,
         onlyAlertOnce: true,
         showWhen: false,
-        visibility: NotificationVisibility.public,
+        visibility: NotificationVisibility.private,
         timeoutAfter: notice.until.difference(from).inMilliseconds,
         styleInformation: BigTextStyleInformation(lines.join('\n')),
       ));
