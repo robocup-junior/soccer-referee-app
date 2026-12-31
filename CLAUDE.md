@@ -4,7 +4,7 @@
 Cross-platform **Android + iOS (iPhone)** Flutter app (portrait-only) that controls RoboCup Junior Soccer robot modules via BLE and publishes match data via MQTT. Up to 10 robot modules are connected simultaneously. The UI is intentionally protected against accidental touch by requiring **double-tap** for all critical actions (start/stop robots, score goals, toggle timer). **Every change must work on both Android and iOS** (iOS support was added with Fabian; e.g. App Links on Android map to Universal Links on iOS).
 
 ## Critical invariants — never violate these
-1. **Robot START/STOP latency**: `bleSendPlayAll()` and `bleSendStopAll()` use `timeout:0` (fire-and-forget) and are launched without `await` so all modules fire simultaneously. Never add awaits, blocking calls, queues, or synchronization that could delay or serialize robot commands.
+1. **Robot START/STOP latency**: no robot ever waits for another one. `Game.playAll()`/`stopAll()` reach every module without `await`, and each `RobotSender` hands its first frame to the phone at once. flutter_blue_plus has ONE queue for all devices, so every operation uses its limit 0 (`lib/services/ble_ops.dart`), which frees that queue at once, and `disconnect` skips it (`queue: false`); confirmations are awaited per robot, outside of it. Only a robot that does not confirm gets its newest command again. Never call `write`, `discoverServices`, `setNotifyValue` or `requestMtu` of flutter_blue_plus with another limit, never await a robot command, and never make one robot's command depend on another robot, the bridge or the network.
 2. **Double-tap/long-press safety**: All destructive UI actions (play/stop all, score, timer toggle, disconnect) default to `onDoubleTap`. The gesture is now routed through `CriticalGestureDetector`/`CriticalButton` so a user-facing Settings toggle (`Game.singleTapEnabled`, **default `false`**) can opt into single-tap. Never hardcode these sites back to a bare `onTap`, and never change the default away from double-tap — only the explicit opt-in may relax it.
 3. **Provider tree integrity**: `Game`, both `Team`s, and all 10 `Module`s are registered as `ChangeNotifierProvider` in `main.dart`. The module provider list is static. Do not restructure provider registration without understanding this.
 4. **Portrait-only**: `SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp])` is set in `main()`. Do not remove.
@@ -34,11 +34,13 @@ Cross-platform **Android + iOS (iPhone)** Flutter app (portrait-only) that contr
 | `lib/models/match_persistence.dart` | `MatchPersistence`: dirty flag / coalesced flush / clear of the resume snapshot |
 | `lib/models/ios_mac_pairing.dart` | `IosMacPairing`: iOS MAC→UUID cache + resolver bookkeeping (#82) |
 | `lib/models/scoreboard_binding.dart` | `ScoreboardBinding`: side mapping, signatures, resumed-fixture state |
-| `lib/models/module.dart` | `Module`: robot state machine + BLE link, all BLE frames (`bleSendPlayAll`/`bleSendStopAll` fire-and-forget) |
+| `lib/models/module.dart` | `Module`: robot state machine + BLE link, all BLE frames |
 | `lib/models/team.dart` | Team name + score |
 | `lib/models/scoreboard_result.dart` | `ScoreboardMatchConfig`, `ResultOutboxItem`, inspection / module report rows |
 | `lib/models/bridge_message.dart` | `BridgeMessage` framing (`topic\x00value`) + `BridgeTopics` |
 | `lib/services/scoreboard_result_service.dart` | Deep-link fixture staging/commit, retrying result outbox |
+| `lib/services/robot_sender.dart` | Commands to one robot: first frame at once, repeats until confirmed, newest command only |
+| `lib/services/ble_ops.dart` | flutter_blue_plus operations that never hold up another device |
 | `lib/services/referee_link.dart` | `parseRefereeLink`: https / `rcjrefmate://` link parsing |
 | `lib/services/mqtt.dart` | MQTT publish, serialized connect, bounded reconnect |
 | `lib/services/ble_bridge_service.dart` | BLE scoreboard bridge: MQTT-over-BLE publish, dedup queue, write-with-response ACK |
