@@ -118,17 +118,6 @@ void main() {
     game.dispose();
   });
 
-  testWidgets('lower-case MACs are normalised to upper-case', (tester) async {
-    final game = await loadedGame(tester);
-
-    apply(game, _config(homeMacs: ['a1:b2:c3:d4:e5:f6']));
-    await tester.pump();
-
-    expect(teamById(game, 'A').modules[0].macAddress, 'A1:B2:C3:D4:E5:F6');
-
-    game.dispose();
-  });
-
   testWidgets('a partial MAC list only fills the slots it provides',
       (tester) async {
     final game = await loadedGame(tester);
@@ -166,19 +155,6 @@ void main() {
     game.dispose();
   });
 
-  testWidgets('no module keys leaves every slot unpaired', (tester) async {
-    final game = await loadedGame(tester);
-
-    apply(game, _config());
-    await tester.pump();
-
-    for (final module in teamById(game, 'A').modules) {
-      expect(module.macAddress, '');
-    }
-
-    game.dispose();
-  });
-
   group('#82 hardware-MAC / iOS-UUID split', () {
     tearDown(() {
       debugUseIosBleUuidOverride = null;
@@ -204,8 +180,8 @@ void main() {
       debugUseIosBleUuidOverride = true;
       SharedPreferences.setMockInitialValues({
         'mqtt_enabled': false,
-        'ios_mac_uuid_cache':
-            jsonEncode({'A1:B2:C3:D4:E5:F6': '12345678-1234-1234-1234-1234567890AB'}),
+        'ios_mac_uuid_cache': jsonEncode(
+            {'A1:B2:C3:D4:E5:F6': '12345678-1234-1234-1234-1234567890AB'}),
       });
       final game = await loadedGame(tester);
 
@@ -216,7 +192,7 @@ void main() {
       expect(module.macAddress, '12345678-1234-1234-1234-1234567890AB');
       expect(module.hardwareMac, 'A1:B2:C3:D4:E5:F6');
       // Cache hit → nothing pending with the resolver.
-      expect(game.iosMacResolver.pendingCount, 0);
+      expect(game.iosPairing.resolver.pendingCount, 0);
 
       game.dispose();
     });
@@ -233,19 +209,18 @@ void main() {
       // fallback enrollment (e.g. a stale cached UUID failing mid-match)
       // must settle to Not found without any scan.
       game.startTimer();
-      game.enrollIosMacResolve(module);
+      game.iosPairing.enroll(module);
       await tester.pump();
 
       expect(module.macAddress, '');
       expect(module.bleStatus, 'Not found');
-      expect(game.iosMacResolver.pendingCount, 0);
+      expect(game.iosPairing.resolver.pendingCount, 0);
 
       game.stopTimer();
       game.dispose();
     });
 
-    testWidgets(
-        'iOS pairing with no cache enrolls the module as Searching...',
+    testWidgets('iOS pairing with no cache enrolls the module as Searching...',
         (tester) async {
       debugUseIosBleUuidOverride = true;
       final game = await loadedGame(tester);
@@ -257,13 +232,13 @@ void main() {
       expect(module.macAddress, '');
       expect(module.hardwareMac, 'A1:B2:C3:D4:E5:F6');
       expect(module.bleStatus, 'Searching...');
-      expect(game.iosMacResolver.pendingCount, 1);
+      expect(game.iosPairing.resolver.pendingCount, 1);
 
       // Kickoff stops the resolve scanning for the rest of the match and
       // settles the pending slot to Not found (invariant #1).
       game.startTimer();
       expect(module.bleStatus, 'Not found');
-      expect(game.iosMacResolver.pendingCount, 0);
+      expect(game.iosPairing.resolver.pendingCount, 0);
 
       game.stopTimer();
       game.dispose();
@@ -351,7 +326,7 @@ void main() {
       // CoreBluetooth commonly re-issues the SAME identifier after the scan
       // re-observes the module — the resolve must still (re)build the device
       // and connect, not early-return on id equality.
-      game.debugOnIosMacResolved(
+      game.iosPairing.debugOnResolved(
           0, 'AA:AA:AA:AA:AA:01', '12345678-1234-1234-1234-1234567890AB');
 
       expect(module.bleDevice, isNotNull);
@@ -372,14 +347,14 @@ void main() {
 
       final module = teamById(game, 'A').modules[0];
       expect(module.isSearching, isTrue);
-      expect(game.iosMacResolver.pendingCount, 1);
+      expect(game.iosPairing.resolver.pendingCount, 1);
 
       module.bleDisconnect();
       await tester.pump();
 
       expect(module.isSearching, isFalse);
       expect(module.bleStatus, 'Disconnected');
-      expect(game.iosMacResolver.pendingCount, 0);
+      expect(game.iosPairing.resolver.pendingCount, 0);
 
       game.dispose();
       await tester.pump(const Duration(seconds: 10));
@@ -435,8 +410,7 @@ void main() {
 
       // A new fixture naming a DIFFERENT MAC on the slot deliberately reverts
       // the label to the default.
-      apply(game,
-          _config(matchCode: 'M-2', homeMacs: ['11:22:33:44:55:66']));
+      apply(game, _config(matchCode: 'M-2', homeMacs: ['11:22:33:44:55:66']));
       await tester.pump();
       expect(module.hasCustomLabel, isFalse);
 

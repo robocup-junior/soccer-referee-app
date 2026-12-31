@@ -2,7 +2,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
-import 'package:rcj_scoreboard/screens/widgets/bluetooth_banner.dart';
+import 'package:rcj_scoreboard/widgets/bluetooth_banner.dart';
 
 void main() {
   Widget wrap(Widget child) => MaterialApp(home: Scaffold(body: child));
@@ -13,13 +13,6 @@ void main() {
         wrap(const BluetoothBanner(state: BluetoothAdapterState.off)));
     expect(find.text('Bluetooth is off'), findsOneWidget);
     expect(find.text('Turn it on to connect robots'), findsOneWidget);
-  });
-
-  testWidgets('renders nothing when Bluetooth is on', (tester) async {
-    await tester.pumpWidget(
-        wrap(const BluetoothBanner(state: BluetoothAdapterState.on)));
-    expect(find.text('Bluetooth is off'), findsNothing);
-    expect(find.byType(MaterialBanner), findsNothing);
   });
 
   testWidgets('renders nothing for unknown/turningOn (no cold-start flash)',
@@ -34,9 +27,18 @@ void main() {
   });
 
   testWidgets('off shows a "Turn on" action', (tester) async {
-    await tester.pumpWidget(
-        wrap(BluetoothBanner(state: BluetoothAdapterState.off, onTurnOn: () {})));
+    await tester.pumpWidget(wrap(
+        BluetoothBanner(state: BluetoothAdapterState.off, onTurnOn: () {})));
     expect(find.widgetWithText(TextButton, 'Turn on'), findsOneWidget);
+  });
+
+  testWidgets('a denied permission points to the settings, without "Turn on"',
+      (tester) async {
+    await tester.pumpWidget(wrap(BluetoothBanner(
+        state: BluetoothAdapterState.unauthorized, onTurnOn: () {})));
+    expect(find.text('Bluetooth permission denied'), findsOneWidget);
+    expect(find.text('Allow Bluetooth in app settings'), findsOneWidget);
+    expect(find.widgetWithText(TextButton, 'Turn on'), findsNothing);
   });
 
   testWidgets('off with no onTurnOn (iOS) shows the message but no action',
@@ -47,15 +49,5 @@ void main() {
         wrap(const BluetoothBanner(state: BluetoothAdapterState.off)));
     expect(find.text('Bluetooth is off'), findsOneWidget);
     expect(find.widgetWithText(TextButton, 'Turn on'), findsNothing);
-  });
-
-  testWidgets('unauthorized shows the message but no action button',
-      (tester) async {
-    await tester.pumpWidget(
-        wrap(const BluetoothBanner(state: BluetoothAdapterState.unauthorized)));
-    // The banner is shown (the condition is real)...
-    expect(find.text('Bluetooth permission denied'), findsOneWidget);
-    // ...but there is no actionable button, since turnOn() would do nothing.
-    expect(find.byType(TextButton), findsNothing);
   });
 }

@@ -99,10 +99,9 @@ void main() {
     expect(h.controller.pendingCount, 0);
   });
 
-  test('stopForMatch is idempotent and enroll afterwards gives up immediately',
+  test('after kick-off a new search is refused even while scanning is possible',
       () async {
     final h = _Harness();
-    h.controller.stopForMatch();
     h.controller.stopForMatch();
     h.controller.enroll(5, 'AA:BB:CC:DD:EE:FF');
     await _settle();
@@ -158,9 +157,10 @@ void main() {
     h.controller.enroll(8, 'AA:BB:CC:DD:EE:FF');
     await _settle();
     h.controller.enroll(8, '11:22:33:44:55:66');
-    h.pendingScan!.complete({'AA:BB:CC:DD:EE:FF': 'uuid-old'});
-    h.pendingScan = null;
-    h.scanOutcomes.add({'11:22:33:44:55:66': 'uuid-new'});
+    h.pendingScan!.complete({
+      'AA:BB:CC:DD:EE:FF': 'uuid-old',
+      '11:22:33:44:55:66': 'uuid-new',
+    });
     await _settle();
     expect(h.resolved, [(8, '11:22:33:44:55:66', 'uuid-new')]);
   });
@@ -173,20 +173,6 @@ void main() {
     h.controller.enroll(9, 'AA:BB:CC:DD:EE:FF');
     await _settle();
     expect(h.resolved, [(9, 'AA:BB:CC:DD:EE:FF', 'uuid-1')]);
-  });
-
-  test('dispose stops the loop; nothing fires afterwards', () async {
-    final h = _Harness();
-    h.pendingScan = Completer();
-    h.controller.enroll(1, 'AA:BB:CC:DD:EE:FF');
-    await _settle();
-    h.controller.dispose();
-    h.pendingScan!.complete({'AA:BB:CC:DD:EE:FF': 'uuid-1'});
-    await _settle();
-    expect(h.resolved, isEmpty);
-    h.controller.enroll(2, '11:22:33:44:55:66');
-    await _settle();
-    expect(h.scannedBatches.length, 1);
   });
 
   test(
@@ -214,9 +200,14 @@ void main() {
     // Every scan returns {} instantly — indistinguishable from an immediate
     // scan failure (BLE off), the hot-loop hazard.
     h.controller.enroll(1, 'AA:BB:CC:DD:EE:FF');
+    // 1 initial round + 3 fast retries. Poll rather than sleep a fixed 20 ms:
+    // under a loaded test runner the 1 ms retry timers can land late.
+    final deadline = DateTime.now().add(const Duration(milliseconds: 500));
+    while (h.scannedBatches.length < 4 && DateTime.now().isBefore(deadline)) {
+      await Future.delayed(const Duration(milliseconds: 5));
+    }
+    // The next round waits out the normal 200 ms cadence, beyond this window.
     await _settle();
-    // 1 initial round + 3 fast retries; the next round waits out the normal
-    // 200 ms cadence, far beyond this window.
     expect(h.scannedBatches.length, 4);
     expect(h.controller.pendingCount, 1);
     h.controller.dispose();

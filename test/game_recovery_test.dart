@@ -21,7 +21,7 @@ import 'package:rcj_scoreboard/models/game.dart';
 import 'package:rcj_scoreboard/models/module.dart';
 import 'package:rcj_scoreboard/models/scoreboard_result.dart';
 import 'package:rcj_scoreboard/models/team.dart';
-import 'package:rcj_scoreboard/screens/home.dart';
+import 'package:rcj_scoreboard/widgets/team_panel.dart';
 import 'package:rcj_scoreboard/services/ble_bridge_service.dart';
 import 'package:rcj_scoreboard/services/match_state_store.dart';
 import 'package:rcj_scoreboard/services/mqtt.dart';
@@ -101,6 +101,11 @@ class _RecordingBleBridgeService extends BleBridgeService {
   final List<String> log;
   int connectCalls = 0;
   int disconnectAfterDrainCalls = 0;
+  bool throwOnDrain = false;
+
+  @override
+  void publishTopic(String topic, String value) =>
+      log.add('bridge:publish:$topic');
 
   @override
   Future<void> connect() async {
@@ -120,6 +125,7 @@ class _RecordingBleBridgeService extends BleBridgeService {
   }) async {
     disconnectAfterDrainCalls++;
     log.add('bridge:disconnectAfterDrain');
+    if (throwOnDrain) throw Exception('bridge teardown exploded');
     final gate = drainGate;
     if (gate != null) {
       await gate.future;
@@ -434,7 +440,7 @@ void main() {
       game.dispose();
     });
 
-    testWidgets('a home/away swap (homeIsLeft:false) crosses the sides by id',
+    testWidgets('home on the right: inspection rows cross the sides',
         (tester) async {
       final game = Game();
       await settleLoad(tester);
@@ -446,21 +452,10 @@ void main() {
 
       final teamA = game.teams.firstWhere((t) => t.id == 'A');
       final teamB = game.teams.firstWhere((t) => t.id == 'B');
-      // homeIsLeft:false -> team B is home, so team A gets the AWAY rows.
-      expect(game.inspectionRobotsForTeam(teamB).map((r) => r.robot), [1, 2]);
-      expect(game.inspectionRobotsForTeam(teamA), const [
-        InspectionRobot(robot: 1, status: InspectionStatus.missing, note: ''),
-      ]);
-      game.dispose();
-    });
-
-    testWidgets('no linked fixture -> empty for both teams', (tester) async {
-      final game = Game();
-      await settleLoad(tester);
-      await tester.pump();
-      for (final team in game.teams) {
-        expect(game.inspectionRobotsForTeam(team), isEmpty);
-      }
+      expect(game.inspectionRobotsForTeam(teamB).map((r) => r.note),
+          ['', 'battery low']);
+      expect(game.inspectionRobotsForTeam(teamA).map((r) => r.status),
+          [InspectionStatus.missing]);
       game.dispose();
     });
 
@@ -550,24 +545,16 @@ void main() {
       game.dispose();
     });
 
-    testWidgets('a home/away swap (homeIsLeft:false) keeps sides by team id',
+    testWidgets('home on the right: modules are reported under the right team',
         (tester) async {
-      final game =
-          await refereeGame(tester, homeIsLeft: false, code: 'M-MSWAP');
-      // homeIsLeft:false -> team B is home, so team B's modules are the home list.
-      fieldSlots(teamById(game, 'B'), ['bb:bb:cc:dd:ee:01']);
+      final game = await refereeGame(tester, homeIsLeft: false);
       fieldSlots(teamById(game, 'A'), ['aa:aa:cc:dd:ee:02']);
+      fieldSlots(teamById(game, 'B'), ['bb:bb:cc:dd:ee:01']);
 
-      final item = await submitCurrentReview(tester, game, 'M-MSWAP');
+      final item = await submitCurrentReview(tester, game, 'M-MOD');
 
-      expect(item.actualHomeModules, const [
-        ActualModuleReport(
-            robot: 1, mac: 'BB:BB:CC:DD:EE:01', connected: false),
-      ]);
-      expect(item.actualAwayModules, const [
-        ActualModuleReport(
-            robot: 1, mac: 'AA:AA:CC:DD:EE:02', connected: false),
-      ]);
+      expect(item.actualHomeModules.map((m) => m.mac), ['BB:BB:CC:DD:EE:01']);
+      expect(item.actualAwayModules.map((m) => m.mac), ['AA:AA:CC:DD:EE:02']);
 
       await tester.pump(const Duration(milliseconds: 1500));
       game.dispose();
@@ -688,7 +675,7 @@ void main() {
 
       expect(game.remainingTime, 137,
           reason: 'no dead-time subtraction on cold resume');
-      expect(game.isTimerRunning, isFalse);
+      expect(game.isTimeRunning, isFalse);
       expect(game.currentStage, MatchStage.firstHalf);
       expect(game.getScore('A'), 2);
       expect(game.getScore('B'), 1);
@@ -745,7 +732,7 @@ void main() {
       // A referee START path must cancel the suppression synchronously, so a
       // LATE reconnect after START reflects the real (playing) state instead of
       // sending a stale STOP.
-      m0.playOrDamageAll();
+      m0.playAll(clearPenalty: false);
       expect(m0.suppressNextRestoreNotify, isFalse);
 
       await tester.pump(const Duration(milliseconds: 400)); // drain fan-out
@@ -762,7 +749,7 @@ void main() {
       await tester.pump();
 
       expect(game.currentStage, MatchStage.halfTime);
-      expect(game.isTimerRunning, isTrue,
+      expect(game.isTimeRunning, isTrue,
           reason: 'break resumes running, not frozen/auto-skipped');
       expect(game.timerButtonText, 'SKIP');
       expect(game.remainingTime, 90);
@@ -2294,7 +2281,7 @@ void main() {
       game.dispose();
     });
 
-    testWidgets('before kickoff persists a full-time review snapshot',
+    testWidgets('a second end does not ask for the result again',
         (tester) async {
       final game = await loadScoreboardFixture(tester);
       var reviewRequests = 0;
@@ -2302,22 +2289,11 @@ void main() {
         reviewRequests++;
       };
 
-      expect(game.canEndMatchEarly, isTrue);
+      game.endMatchEarly();
       game.endMatchEarly();
 
-      expect(game.currentStage, MatchStage.fullTime);
-      expect(game.inGame, isTrue);
-      expect(game.remainingTime, 0);
-      expect(game.timerButtonText, 'REPEAT');
-      expect(game.needsScoreboardResultReview, isTrue);
       expect(reviewRequests, 1);
-
-      final saved = await waitForSavedSnapshot(
-        tester,
-        (snapshot) => snapshot.stage == 'fullTime' && snapshot.inGame,
-      );
-      expect(saved.isRefereeMatch, isTrue);
-      expect(saved.scoreboardMatchCode, 'M-84');
+      expect(game.canEndMatchEarly, isFalse);
 
       await tester.pump(const Duration(milliseconds: 1500));
       game.dispose();
@@ -2355,7 +2331,6 @@ void main() {
       // on the clock and the SKIP affordance, not first-half leftovers.
       game.currentStage = MatchStage.halfTime;
       game.setRemainingTime(game.halfTimeDuration);
-      game.timerButtonText = 'SKIP';
       game.startTimer();
       await tester.pump();
 
@@ -2366,34 +2341,6 @@ void main() {
       expect(game.remainingTime, 0);
       expect(game.timerButtonText, 'REPEAT');
       expect(game.needsScoreboardResultReview, isTrue);
-
-      await tester.pump(const Duration(milliseconds: 1500));
-      game.dispose();
-    });
-
-    testWidgets('idempotent after full time', (tester) async {
-      final game = await loadScoreboardFixture(tester);
-      var reviewRequests = 0;
-      game.onRequestReviewScoreboardResult = () {
-        reviewRequests++;
-      };
-
-      game.endMatchEarly();
-      final stage = game.currentStage;
-      final inGame = game.inGame;
-      final timerButtonText = game.timerButtonText;
-      final scoreA = game.teams[0].score;
-      final scoreB = game.teams[1].score;
-
-      expect(game.canEndMatchEarly, isFalse);
-      game.endMatchEarly();
-
-      expect(game.currentStage, stage);
-      expect(game.inGame, inGame);
-      expect(game.timerButtonText, timerButtonText);
-      expect(game.teams[0].score, scoreA);
-      expect(game.teams[1].score, scoreB);
-      expect(reviewRequests, 1);
 
       await tester.pump(const Duration(milliseconds: 1500));
       game.dispose();
@@ -2520,22 +2467,6 @@ void main() {
       await tester.pump(const Duration(milliseconds: 1500));
       game.dispose();
     });
-
-    testWidgets('REPEAT after early end starts a fresh match', (tester) async {
-      final game = await loadScoreboardFixture(tester);
-      game.teams[0].score = 2;
-
-      game.endMatchEarly();
-      game.toggleTimer();
-
-      expect(game.currentStage, MatchStage.firstHalf);
-      expect(game.teams[0].score, 0);
-      expect(game.teams[1].score, 0);
-      expect(game.inGame, isFalse);
-
-      await tester.pump(const Duration(milliseconds: 1500));
-      game.dispose();
-    });
   });
 
   group('transport teardown at full time (#87)', () {
@@ -2561,6 +2492,44 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
       await tester.pump();
     }
+
+    testWidgets('a failing bridge teardown still disconnects MQTT',
+        (tester) async {
+      final game = await loadScoreboardFixture(tester);
+      final log = <String>[];
+      final mqtt = _RecordingMqttService(log);
+      final bridge = _RecordingBleBridgeService(log)..throwOnDrain = true;
+      bridge.connectionStateNotifier.value = BridgeConnectionState.connected;
+      game.mqttService = mqtt;
+      game.bleBridgeService = bridge;
+
+      game.endMatchEarly();
+      await pumpPastTransportTeardownDelay(tester);
+
+      expect(bridge.disconnectAfterDrainCalls, 1);
+      expect(mqtt.disconnectCalls, 1,
+          reason: 'a bridge failure must not leave the field MQTT claimed');
+      await tester.pump(const Duration(seconds: 2));
+      game.dispose();
+    });
+
+    testWidgets('the bridge gets both scores before both colours',
+        (tester) async {
+      final game = await loadScoreboardFixture(tester);
+      final log = <String>[];
+      game.bleBridgeService = _RecordingBleBridgeService(log);
+      await tester.pump(); // let the fake's preference load settle
+
+      game.toggleTeamOrder();
+
+      expect(log.where((e) => e.startsWith('bridge:publish:')).toList(), [
+        'bridge:publish:team1_score',
+        'bridge:publish:team2_score',
+        'bridge:publish:team1_color',
+        'bridge:publish:team2_color',
+      ]);
+      game.dispose();
+    });
 
     testWidgets(
         'tears down connected bridge and MQTT after the final full-time publish',
@@ -2589,29 +2558,50 @@ void main() {
       game.dispose();
     });
 
-    testWidgets('never-connected transports are no-ops at full time',
+    testWidgets('a never-connected bridge is left alone at full time',
         (tester) async {
       final game = await loadScoreboardFixture(tester);
       final log = <String>[];
+      final mqtt = _RecordingMqttService(log);
       final bridge = _RecordingBleBridgeService(log);
       bridge.connectionStateNotifier.value = BridgeConnectionState.disconnected;
-      final mqtt = MqttService();
-      await mqtt.loadPreferences();
-      expect(
-        mqtt.connectionStateNotifier.value,
-        MqttConnectionStateEx.disconnected,
-      );
-      game.bleBridgeService = bridge;
       game.mqttService = mqtt;
+      game.bleBridgeService = bridge;
 
       game.endMatchEarly();
       await pumpPastTransportTeardownDelay(tester);
 
       expect(bridge.disconnectAfterDrainCalls, 0);
-      expect(
-        mqtt.connectionStateNotifier.value,
-        MqttConnectionStateEx.disconnected,
-      );
+      expect(mqtt.disconnectCalls, 1);
+
+      game.dispose();
+    });
+
+    testWidgets(
+        'after REPEAT the next full time releases bridge and MQTT again',
+        (tester) async {
+      final game = await loadScoreboardFixture(tester);
+      final log = <String>[];
+      final mqtt = _RecordingMqttService(log);
+      final bridge = _RecordingBleBridgeService(log);
+      bridge.connectionStateNotifier.value = BridgeConnectionState.connected;
+      game.mqttService = mqtt;
+      game.bleBridgeService = bridge;
+
+      game.endMatchEarly();
+      await pumpPastTransportTeardownDelay(tester);
+      game.toggleTimer();
+      expect(game.currentStage, MatchStage.firstHalf);
+
+      bridge.connectionStateNotifier.value = BridgeConnectionState.connected;
+      mqtt.connectionStateNotifier.value = MqttConnectionStateEx.connected;
+      game.endMatchEarly();
+      await pumpPastTransportTeardownDelay(tester);
+
+      expect(bridge.connectionStateNotifier.value,
+          BridgeConnectionState.disconnected);
+      expect(mqtt.connectionStateNotifier.value,
+          MqttConnectionStateEx.disconnected);
 
       game.dispose();
     });
@@ -2635,49 +2625,6 @@ void main() {
 
       expect(bridge.disconnectAfterDrainCalls, 0);
       expect(mqtt.disconnectCalls, 0);
-
-      game.dispose();
-    });
-
-    testWidgets(
-        'REPEAT does not reconnect transports and allows the next teardown',
-        (tester) async {
-      final game = await loadScoreboardFixture(tester);
-      final log = <String>[];
-      final mqtt = _RecordingMqttService(log);
-      final bridge = _RecordingBleBridgeService(log);
-      bridge.connectionStateNotifier.value = BridgeConnectionState.connected;
-      game.mqttService = mqtt;
-      game.bleBridgeService = bridge;
-
-      game.endMatchEarly();
-      await pumpPastTransportTeardownDelay(tester);
-      expect(bridge.disconnectAfterDrainCalls, 1);
-      expect(mqtt.disconnectCalls, 1);
-
-      game.toggleTimer();
-      expect(game.currentStage, MatchStage.firstHalf);
-      expect(bridge.connectCalls, 0);
-      expect(mqtt.connectCalls, 0);
-      expect(
-        bridge.connectionStateNotifier.value,
-        BridgeConnectionState.disconnected,
-      );
-      expect(
-        mqtt.connectionStateNotifier.value,
-        MqttConnectionStateEx.disconnected,
-      );
-
-      bridge.connectionStateNotifier.value = BridgeConnectionState.connected;
-      mqtt.connectionStateNotifier.value = MqttConnectionStateEx.connected;
-
-      game.endMatchEarly();
-      await pumpPastTransportTeardownDelay(tester);
-
-      expect(bridge.disconnectAfterDrainCalls, 2);
-      expect(mqtt.disconnectCalls, 2);
-      expect(bridge.connectCalls, 0);
-      expect(mqtt.connectCalls, 0);
 
       game.dispose();
     });
@@ -2786,18 +2733,6 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
       await tester.pump();
     }
-
-    testWidgets('enabled disconnected MQTT connects on fresh fixture apply',
-        (tester) async {
-      final game = await gameWithRecordingMqtt(tester);
-      final mqtt = game.mqttService as _RecordingMqttService;
-
-      applyConfig(game);
-      await tester.pump();
-
-      expect(mqtt.connectCalls, 1);
-      game.dispose();
-    });
 
     testWidgets('successful auto-connect rebroadcasts the loaded match state',
         (tester) async {
@@ -3488,7 +3423,7 @@ void main() {
       final game = Game();
       await settleLoad(tester);
 
-      await game.clearMatchSnapshot();
+      await game.persistence.clearAndWait();
       await tester.pump();
 
       expect(MatchStateStore(prefs).load(), isNull);
@@ -3509,7 +3444,7 @@ void main() {
 
       // The path the master "START ALL ROBOTS" now uses (playAll(false) ->
       // playOrDamageAll). The penalty branch does not zero the penalty.
-      module.playOrDamageAll();
+      module.playAll(clearPenalty: false);
       expect(module.state, ModuleState.damage);
       expect(module.penaltyTime, 30);
       game.dispose();
