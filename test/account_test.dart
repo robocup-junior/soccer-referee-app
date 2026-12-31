@@ -360,6 +360,21 @@ void main() {
       expect(a.notificationsOn, isFalse);
     });
 
+    test('a late refusal in the background spares the next person', () async {
+      await turnedOn();
+      final background = await account();
+      final app = await account();
+      await app.turnOff();
+      await app.turnOn(_session('u2'), 'token-2');
+      status = 401;
+      await background.refreshCalendar();
+      status = 204;
+      final again = await account();
+      expect(again.notificationsOn, isTrue);
+      expect(await const FlutterSecureStorage().readAll(),
+          contains('account_push_keys'));
+    });
+
     test('another person does not inherit it', () async {
       final a = await turnedOn();
       requests.clear();

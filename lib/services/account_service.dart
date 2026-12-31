@@ -381,7 +381,12 @@ class AccountService extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> _checkToken(_Device device, http.Response response) async {
-    if (response.statusCode == 401 && _device == device) await _forgetDevice();
+    if (response.statusCode != 401 || _device != device) return;
+    // In the background this can be the answer for the person before: the app
+    // has stored the next one meanwhile.
+    final stored = _parseDevice(_decode(await _storage.read(key: _deviceKey)));
+    if (stored != null && stored != device) return;
+    await _forgetDevice();
   }
 
   /// End tokens that could not be ended when the referee asked for it.
