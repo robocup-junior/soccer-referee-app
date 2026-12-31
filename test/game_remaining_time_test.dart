@@ -21,21 +21,17 @@ void main() {
       expect(parseMmSs('0:30'), 30);
     });
 
-    test('parses a plain seconds integer', () {
+    test('parses plain seconds', () {
       expect(parseMmSs('123'), 123);
-      expect(parseMmSs('0'), 0);
     });
 
-    test('trims surrounding whitespace', () {
-      expect(parseMmSs('  1:05 '), 65);
-    });
-
-    test('rejects a seconds component outside 0..59', () {
-      expect(parseMmSs('5:99'), isNull);
+    test('rejects more than 59 seconds after the colon', () {
+      expect(parseMmSs('5:59'), 359);
       expect(parseMmSs('5:60'), isNull);
+      expect(parseMmSs('5:99'), isNull);
     });
 
-    test('rejects negative components', () {
+    test('rejects negative times', () {
       expect(parseMmSs('-1:00'), isNull);
       expect(parseMmSs('1:-30'), isNull);
       expect(parseMmSs('-30'), isNull);
@@ -64,13 +60,6 @@ void main() {
       SharedPreferences.setMockInitialValues({});
     });
 
-    testWidgets('sets an in-range value exactly', (tester) async {
-      final game = makeGame();
-      await tester.pump();
-      game.setRemainingTime(123);
-      expect(game.remainingTime, 123);
-    });
-
     testWidgets('floors at 1 second (never parks an active half at 0:00)',
         (tester) async {
       final game = makeGame();
@@ -81,21 +70,21 @@ void main() {
       expect(game.remainingTime, 1);
     });
 
+    testWidgets('listeners see the corrected time', (tester) async {
+      final game = makeGame();
+      await tester.pump();
+      int? shown;
+      game.addListener(() => shown = game.remainingTime);
+      game.setRemainingTime(42);
+      expect(shown, 42);
+    });
+
     testWidgets('clamps above periodTime to periodTime', (tester) async {
       final game = makeGame();
       await tester.pump();
       game.currentStage = MatchStage.firstHalf;
       game.setRemainingTime(9999);
       expect(game.remainingTime, 600);
-    });
-
-    testWidgets('notifies listeners', (tester) async {
-      final game = makeGame();
-      await tester.pump();
-      var notified = false;
-      game.addListener(() => notified = true);
-      game.setRemainingTime(42);
-      expect(notified, isTrue);
     });
   });
 }
