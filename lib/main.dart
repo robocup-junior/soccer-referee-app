@@ -25,6 +25,7 @@ class MyApp extends StatelessWidget {
           ChangeNotifierProvider.value(value: game),
           ChangeNotifierProvider.value(value: game.bleBridgeService),
           ChangeNotifierProvider.value(value: game.bleAdapterMonitor),
+          ChangeNotifierProvider.value(value: game.liveEvents),
           for (final team in game.teams)
             ChangeNotifierProvider.value(value: team),
           for (final module in game.modules)

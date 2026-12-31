@@ -75,8 +75,7 @@ class ModuleSnapshot {
 }
 
 /// One versioned snapshot of the whole match, stored as a single JSON value.
-/// `isTimeRunning` is diagnostic only: a resume always freezes the clock. The
-/// scoreboard fields (#53) are set only for a referee (deep-link) match.
+/// The scoreboard fields (#53) are set only for a referee (deep-link) match.
 @immutable
 class MatchSnapshot {
   const MatchSnapshot({
@@ -94,6 +93,10 @@ class MatchSnapshot {
     this.scoreboardVersion,
     this.scoreboardHomeTeamId,
     this.scoreboardAwayTeamId,
+    this.liveRunId,
+    this.clockStartedAtMs,
+    this.clockStartRemaining,
+    this.noShowScoringTeamId,
   });
 
   final int version;
@@ -111,6 +114,17 @@ class MatchSnapshot {
   final String? scoreboardHomeTeamId;
   final String? scoreboardAwayTeamId;
 
+  /// The live event run (#114) that "Resume" continues.
+  final String? liveRunId;
+
+  /// When the running clock was started and what it showed then, in seconds.
+  /// Null while it stands still and in snapshots of older app versions.
+  final int? clockStartedAtMs;
+  final int? clockStartRemaining;
+
+  /// The team that is given no-show penalty goals (#8), if any.
+  final String? noShowScoringTeamId;
+
   Map<String, dynamic> toJson() => {
         'version': version,
         'stage': stage,
@@ -126,6 +140,10 @@ class MatchSnapshot {
         'scoreboardVersion': scoreboardVersion,
         'scoreboardHomeTeamId': scoreboardHomeTeamId,
         'scoreboardAwayTeamId': scoreboardAwayTeamId,
+        'liveRunId': liveRunId,
+        'clockStartedAtMs': clockStartedAtMs,
+        'clockStartRemaining': clockStartRemaining,
+        'noShowScoringTeamId': noShowScoringTeamId,
       };
 
   factory MatchSnapshot.fromJson(Map<String, dynamic> json) => MatchSnapshot(
@@ -147,6 +165,10 @@ class MatchSnapshot {
         scoreboardVersion: (json['scoreboardVersion'] as num?)?.toInt(),
         scoreboardHomeTeamId: json['scoreboardHomeTeamId'] as String?,
         scoreboardAwayTeamId: json['scoreboardAwayTeamId'] as String?,
+        liveRunId: json['liveRunId'] as String?,
+        clockStartedAtMs: (json['clockStartedAtMs'] as num?)?.toInt(),
+        clockStartRemaining: (json['clockStartRemaining'] as num?)?.toInt(),
+        noShowScoringTeamId: json['noShowScoringTeamId'] as String?,
       );
 }
 

@@ -52,8 +52,8 @@ class Module with ChangeNotifier {
   // a playing robot resumes play, one recorded on a stopped slot returns to stop.
   bool _resumeAfterPenalty = false;
   // One-shot armed by a cold-resume restore: the first reconnect after it sends
-  // at most STOP, so a restored damage/play robot can't auto-run while the match
-  // clock is frozen. Cleared by any START path.
+  // at most STOP, so a restored damage/play robot can't start before the referee
+  // says so. Cleared by any START path.
   bool _suppressNextRestoreNotify = false;
 
   // ---- BLE link ----

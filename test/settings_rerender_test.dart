@@ -10,7 +10,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:rcj_scoreboard/models/game.dart';
 import 'package:rcj_scoreboard/screens/settings.dart';
-import 'package:rcj_scoreboard/services/mqtt.dart';
 import 'package:rcj_scoreboard/utils/ble_address.dart';
 import 'package:rcj_scoreboard/widgets/settings_widgets.dart';
 
@@ -53,7 +52,7 @@ void main() {
   testWidgets(
       'an emptied field stays empty while the clock runs, and a value set '
       'elsewhere still shows', (tester) async {
-    SharedPreferences.setMockInitialValues({'mqtt_enabled': false});
+    SharedPreferences.setMockInitialValues({});
     final game = Game();
     await tester.pumpWidget(MaterialApp(home: SettingsScreen(game: game)));
     await tester.pump();
@@ -91,7 +90,7 @@ void main() {
 
   testWidgets('Load with an emptied match ID loads nothing and says so',
       (tester) async {
-    SharedPreferences.setMockInitialValues({'mqtt_enabled': false});
+    SharedPreferences.setMockInitialValues({});
     final game = Game();
     await tester.pumpWidget(MaterialApp(home: SettingsScreen(game: game)));
     await tester.pump();
@@ -129,18 +128,5 @@ void main() {
     game.penaltyTime = 60;
 
     expect(notifications, 4);
-  });
-
-  testWidgets('MQTT switch setters bump switchesChanged', (tester) async {
-    SharedPreferences.setMockInitialValues({});
-    final mqtt = MqttService();
-    await tester.pump();
-    var bumps = 0;
-    mqtt.switchesChanged.addListener(() => bumps++);
-
-    mqtt.isEnabled = !mqtt.isEnabled;
-    mqtt.secureConnection = !mqtt.secureConnection;
-
-    expect(bumps, 2);
   });
 }

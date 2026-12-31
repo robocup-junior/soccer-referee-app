@@ -12,6 +12,11 @@ extension GameScoreboard on Game {
     }
     final config = scoreboardResultService.matchConfig;
     if (config != null) {
+      final service = scoreboardResultService;
+      if (service.hasToken) {
+        liveEvents.adoptToken(
+            config.matchCode, service.baseUri.toString(), service.token!);
+      }
       _applyScoreboardMatchConfig(config);
       // Pair after the apply so gameInit's enable state is settled; runs even
       // when the apply deduped, so a MAC-only refresh still pairs.
@@ -41,7 +46,12 @@ extension GameScoreboard on Game {
   /// Confirm the staged deep link (Home's Load button). Marks the resulting
   /// apply as a USER-CONFIRMED Load, which resets a match in progress
   /// (RAVF002); the reset's snapshot clear is awaited before returning.
-  Future<void> confirmScoreboardMatch({String? expectedSignature}) async {
+  /// [takeOver] is then continued instead of starting at 0:0; [clockRanOn] as
+  /// in [resumePendingMatch].
+  Future<void> confirmScoreboardMatch(
+      {String? expectedSignature,
+      LiveMatch? takeOver,
+      bool clockRanOn = true}) async {
     final pending = scoreboardResultService.pendingMatchConfig?.signature;
     final armed = pending != null &&
         (expectedSignature == null || expectedSignature == pending);
@@ -54,6 +64,11 @@ extension GameScoreboard on Game {
           expectedSignature: expectedSignature);
       final clear = _sb.confirmedLoadClear;
       if (clear != null) await clear;
+      if (takeOver != null &&
+          armed &&
+          scoreboardResultService.matchConfig?.signature == pending) {
+        _continueLiveMatch(takeOver, clockRanOn: clockRanOn);
+      }
     } finally {
       _sb.confirmedLoadSignature = null;
       _sb.confirmedLoadClear = null;
@@ -66,16 +81,6 @@ extension GameScoreboard on Game {
       team.name =
           team.id == _sb.homeTeamId ? config.homeTeamName : config.awayTeamName;
     }
-  }
-
-  /// Point MQTT at the fixture's field. A venue without a number leaves a
-  /// manually-set field untouched (#50). Returns true if the topic changed.
-  bool _applyVenueField(ScoreboardMatchConfig config) {
-    final field = fieldNumberFromVenue(config.venueShortName);
-    if (field.isEmpty) return false;
-    final previous = mqttService.topic;
-    mqttService.topicField = field;
-    return mqttService.topic != previous;
   }
 
   void _applyScoreboardMatchConfig(ScoreboardMatchConfig config) {
@@ -107,16 +112,9 @@ extension GameScoreboard on Game {
     _sb.deriveSides(config);
     _applyTeamNames(config);
 
-    // A field change mid-match would otherwise leave the new retained topic
-    // empty until the next event; a confirmed Load broadcasts via gameInit.
-    if (_applyVenueField(config) && inGame && !isConfirmedLoad) {
-      broadcastFullState();
-    }
-
     if (!inGame) {
       _applyScoreboardTiming();
       gameInit();
-      _maybeAutoConnectMqttOnMatchLoad();
     } else if (isConfirmedLoad) {
       // RAVF002: the dialog warned it replaces the match in progress.
       // gameInit before the order reset so the swap broadcasts zeroed scores.
@@ -124,7 +122,6 @@ extension GameScoreboard on Game {
       gameInit();
       setTeamToDefaultOrder();
       _sb.confirmedLoadClear = persistence.clearAndWait();
-      _maybeAutoConnectMqttOnMatchLoad();
     } else if (reArmed && currentStage == MatchStage.fullTime) {
       // The bound fixture surfaced after the resumed match already ended.
       _enterFullTimeResultReview();
@@ -189,13 +186,14 @@ extension GameScoreboard on Game {
   void endMatchEarly() {
     if (!canEndMatchEarly) return;
     final fromBreak = currentStage == MatchStage.halfTime;
+    final endedAtGameMs = _liveGameMs;
     stopTimer();
     _remainingTime = 0;
     // An administratively ended match "happened": Home's return-from-Settings
     // and the RAVF003 snapshot both key on inGame.
     inGame = true;
-    _completeMatchToFullTime(forceStop: fromBreak);
-    _broadcastStageAndTime();
+    _completeMatchToFullTime(
+        forceStop: fromBreak, endedAtGameMs: endedAtGameMs);
     _notify();
   }
 
@@ -304,7 +302,7 @@ extension GameScoreboard on Game {
     required bool awayConfirmed,
   }) async {
     final config = scoreboardResultService.matchConfig;
-    if (!_sb.canSubmit(config)) return false;
+    if (!_sb.canSubmit(config) || doubleGoals.isNotEmpty) return false;
     // The review captured its scores for one fixture revision; refuse a
     // same-code change (side swap / version bump) so a fresh review is opened.
     if (config?.signature != expectedSignature) return false;

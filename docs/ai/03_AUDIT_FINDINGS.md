@@ -80,6 +80,7 @@ Severity scale: **Critical** / **High** / **Medium** / **Low** / **UNKNOWN**
 ---
 
 ### AUDIT-08 — MQTT reconnect loop can run indefinitely with no circuit-breaker
+**Obsolete**: `lib/services/mqtt.dart` was removed with MQTT. Nothing to do.  
 **Severity**: Low  
 **File**: `lib/services/mqtt.dart:376-389`  
 **Issue**: `_attemptReconnect()` loops `while (_isEnabled == true && _client != null && !isConnected)` with 5-second delays. If the broker is permanently unreachable, this loop runs forever. `_client` is only set to `null` on solicited disconnect, not on failed reconnects. Battery drain risk during competitions with poor connectivity.  
@@ -126,6 +127,7 @@ Severity scale: **Critical** / **High** / **Medium** / **Low** / **UNKNOWN**
 ---
 
 ### AUDIT-13 — Default MQTT credentials hardcoded in source
+**Obsolete**: `lib/services/mqtt.dart` was removed with MQTT. Nothing to do.  
 **Severity**: Medium (information exposure)  
 **File**: `lib/services/mqtt.dart:63-65`  
 **Issue**: Default server address, username, and port are hardcoded as fallback values for `SharedPreferences`. These will appear in any public fork or decompiled APK.  
@@ -168,6 +170,5 @@ Severity scale: **Critical** / **High** / **Medium** / **Low** / **UNKNOWN**
 ## Performance Notes
 
 - Robot BLE sends are concurrent (unawaited async calls to each module). The core latency path is sound.
-- MQTT publish calls are synchronous on the event loop but non-blocking (they just queue messages in the MQTT client). Risk of event loop jank is low.
 - The 1-second timer tick calls `notifyAllModulesTimer()` which iterates all damage-state modules. With ≤10 modules this is trivial.
 - `notifyListeners()` in `Game` during timer tick triggers rebuilds of all widgets subscribed to `Game`. The home screen layout is rebuilt every second. This is acceptable for this UI scale.

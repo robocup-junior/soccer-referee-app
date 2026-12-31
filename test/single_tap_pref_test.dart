@@ -1,7 +1,7 @@
 // Tests for the single-tap gesture preference added for issue #12.
 //
 // Like game_remaining_time_test.dart these use testWidgets: the Game
-// constructor stands up the wakelock/notification/MQTT/bridge services, whose
+// constructor stands up the wakelock/notification/bridge services, whose
 // platform-channel calls reject asynchronously in the headless test VM. The
 // widget test binding tolerates those pending platform replies; a bare test()
 // reports them as "pending async work" and fails after completion.

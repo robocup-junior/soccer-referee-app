@@ -5,7 +5,7 @@ Flutter/Dart Android app (portrait-only) that:
 - Connects to up to 10 BLE robot modules simultaneously
 - Sends latency-critical START/STOP commands to all robots at once
 - Tracks match score, timer, match stage
-- Publishes data via MQTT
+- Sends live events (goals, game time, clock, robots off/on the field, match end) to the scoreboard for matches opened from a scoreboard link — see `docs/ai/08_LIVE_EVENTS.md`
 - Loads match schedule from HTTP API
 - All critical UI actions use **double-tap** to prevent accidental activation
 
@@ -44,7 +44,7 @@ Do NOT run: `flutter build`, `flutter pub upgrade`, `adb`, `gradle assembleRelea
 - All new services go in `lib/services/`
 - All new models go in `lib/models/`
 - All new screens go in `lib/screens/`
-- Settings persist via `SharedPreferences` — follow existing pattern in `MqttService`
+- Settings persist via `SharedPreferences` — follow existing pattern in `BleBridgeService`
 - New `ChangeNotifier` classes must be registered in `main.dart` `MultiProvider`
 
 ## BLE rules — READ CAREFULLY
@@ -78,8 +78,7 @@ Do NOT run: `flutter build`, `flutter pub upgrade`, `adb`, `gradle assembleRelea
 
 ## Secrets / credentials
 - `android/key.properties` contains signing credentials — it is gitignored — do NOT commit it
-- MQTT credentials are stored in `SharedPreferences` — do not log them or expose them
-- The `lib/services/mqtt.dart` file contains a default HiveMQ server address and username in source — do NOT copy these into documentation or logs
+- The token of a referee link and the phone's private signing key are secrets — do not log them or expose them
 
 ## Small-changes-only workflow
 1. Read the relevant `docs/ai/` file for your task

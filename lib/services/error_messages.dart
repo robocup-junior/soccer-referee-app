@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
-import 'package:mqtt_client/mqtt_client.dart';
 
 /// A user-facing error: one-line [message] plus an optional actionable [hint].
 class ErrorInfo {
@@ -52,19 +51,4 @@ ErrorInfo describeAdapterState(BluetoothAdapterState state) => switch (state) {
       BluetoothAdapterState.unavailable =>
         const ErrorInfo('Bluetooth unavailable on this device'),
       _ => const ErrorInfo('Bluetooth not ready'),
-    };
-
-String describeMqttReturnCode(MqttConnectReturnCode code) => switch (code) {
-      MqttConnectReturnCode.unacceptedProtocolVersion =>
-        'Connection failed: Invalid protocol version',
-      MqttConnectReturnCode.identifierRejected =>
-        'Connection failed: Invalid client identifier',
-      MqttConnectReturnCode.brokerUnavailable =>
-        'Connection failed: Broker unavailable',
-      MqttConnectReturnCode.badUsernameOrPassword =>
-        'Auth failed: Bad username/password',
-      MqttConnectReturnCode.notAuthorized => 'Auth failed: Invalid credentials',
-      MqttConnectReturnCode.noneSpecified =>
-        'Connection failed: No return code specified',
-      _ => 'Connection failed: $code',
     };

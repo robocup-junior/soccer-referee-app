@@ -16,14 +16,17 @@ Background: `[[scoreboard_integration]]`, the PR is `copilot/issue-31-final-resu
 - **Custom scheme, not the HTTPS App Link, in debug.** A debug build's HTTPS
   App Link won't auto-verify (Android domain-verification state = "not
   verified"), so it won't auto-open. Use the custom scheme `rcjrefmate://r/<token>`.
-- **`base_url` query override is debug-only.** `_parseDeepLink` accepts
-  `?base_url=http://127.0.0.1:8000` **only** in `kDebugMode`, and only for an
-  allowlisted local host (`localhost`, `127.0.0.1`, `::1`, `10.0.2.2`, RFC-1918).
-  This is how we point the app at the mock.
+- **`base_url` names the server.** `parseRefereeLink` accepts
+  `rcjrefmate://r/<token>?base_url=<percent-encoded http(s) origin>` in every
+  build; without it the link belongs to `https://scoreboard.junior.robocup.org`.
+  The app asks "Switch server?" or "Switch tournament?" instead of "Load match?"
+  whenever the server or the `tournament_name` of the match reply differs from
+  the last confirmed one, also on the way back. Settings show both. The HTTPS
+  link works only for the official host.
 - **`adb reverse`, not the LAN IP.** `adb reverse tcp:8000 tcp:8000` tunnels the
   phone's `127.0.0.1:8000` to the host over USB. The Wi-Fi/LAN-IP path
   (`192.168.x.y:8000`) is unreliable — a host firewall typically blocks inbound
-  from the phone. `127.0.0.1` is also in the debug allowlist, the LAN IP is not.
+  from the phone. If it is open, the LAN IP works as `base_url` too.
 - **The capability token is single-use** server-side: a successful `POST`
   consumes it. The `GET` does **not**. So you can re-`GET` freely, but to test a
   *fresh* submit, restart the mock (resets its consumed flag) or use a new token.
@@ -87,8 +90,8 @@ adb shell am start -a android.intent.action.VIEW \
 ```
 
 Then drive the UI (see coordinates + gotchas below): dismiss the OS notification
-prompt → set a score → play first half → half-time dialog "No" → SKIP the break
-→ play second half → full-time fires the `POST`.
+prompt → confirm "Switch server?" → set a score → play first half → half-time
+dialog "No" → SKIP the break → play second half → full-time fires the `POST`.
 
 Verify in `/tmp/mock.log`:
 ```

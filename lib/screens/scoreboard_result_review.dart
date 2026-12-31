@@ -5,20 +5,34 @@ import 'package:rcj_scoreboard/models/game.dart';
 import 'package:rcj_scoreboard/models/scoreboard_result.dart';
 import 'package:rcj_scoreboard/utils/colors.dart';
 import 'package:rcj_scoreboard/widgets/critical_gesture_detector.dart';
+import 'package:rcj_scoreboard/widgets/double_goal.dart';
 
-/// Full-time review of a referee match: correct the score if needed, tick the
-/// teams that confirmed it, add a note, submit.
-class ScoreboardResultReviewScreen extends StatefulWidget {
+/// Full-time review of a referee match. Possible double goals come first: the
+/// review takes over the score only once they are resolved.
+class ScoreboardResultReviewScreen extends StatelessWidget {
   const ScoreboardResultReviewScreen({required this.game, super.key});
   final Game game;
 
   @override
-  State<ScoreboardResultReviewScreen> createState() =>
-      _ScoreboardResultReviewScreenState();
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: game.liveEvents,
+        builder: (_, __) => game.doubleGoals.isEmpty
+            ? _ResultReview(game: game)
+            : DoubleGoalsScreen(game: game),
+      );
 }
 
-class _ScoreboardResultReviewScreenState
-    extends State<ScoreboardResultReviewScreen> {
+/// Correct the score if needed, tick the teams that confirmed it, add a note,
+/// submit.
+class _ResultReview extends StatefulWidget {
+  const _ResultReview({required this.game});
+  final Game game;
+
+  @override
+  State<_ResultReview> createState() => _ResultReviewState();
+}
+
+class _ResultReviewState extends State<_ResultReview> {
   late final _review = widget.game.buildScoreboardResultReview();
   late int _homeGoals = _review.homeGoals;
   late int _awayGoals = _review.awayGoals;

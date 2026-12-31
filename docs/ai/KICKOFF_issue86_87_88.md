@@ -1,5 +1,7 @@
 # Kickoff — Issues #86 + #87 + #88: bridge "Cancel" parity, end-of-match bridge/MQTT teardown, MQTT working defaults + auto-connect
 
+> **MQTT was removed from the app after this work.** All of #88 and the MQTT half of #87 are obsolete: do not build, test or restore them. The bridge parts (#86, #87) still describe the app. For data sent to the scoreboard see `08_LIVE_EVENTS.md`.
+>
 > You are starting fresh. Read this, then **study the sources listed below before writing any code or plan.** Do not assume prior context — everything you need is referenced here.
 > One session implements ALL THREE — they touch the same surfaces (`ble_bridge_service.dart`, `mqtt.dart`, the Scoreboard/MQTT sections of `settings.dart`, the fullTime block + config-apply in `game.dart`) and together they make the per-field lifecycle self-managing: **auto-connect MQTT at deep-link load (#88) → play → auto-disconnect bridge+MQTT at full time (#87)**, with a cancellable bridge connect (#86). Prefer one branch + one PR covering all three (separate commits per issue).
 
@@ -23,10 +25,8 @@ Referees rotate phones per field. After full time the old phone keeps holding th
 Decisions flagged in the issue (confirm with the owner if in doubt): REPEAT leaves transports disconnected (manual reconnect via Settings); MQTT `auto_connect` pref (applied at app launch, `mqtt.dart:49`) must not undo the teardown mid-session; no auto-reconnect on cold-resume at fullTime (RAVF003 restore).
 
 ### #88 — MQTT working defaults + auto-connect on deep-link match load
-Today every referee phone needs manual MQTT setup: **Secure connection** defaults to `false` (`mqtt.dart:48`) and the shipped default password is a **hint** — `S_p-@P2_rL7ZFv9XYZ` (`mqtt.dart:54`, commit 5750ca5); the real password is that minus the literal trailing `XYZ`. Owner decision: ship it working.
-- Defaults: `mqtt_secure_connection` → `true`; default password → the real one, `S_p-@P2_rL7ZFv9` (accepted trade-off — the broker account is restricted to the single scoreboard topic). Optional one-shot migration: a stored password equal to the old hint string verbatim → migrate to the real default.
-- Auto-connect: when a scoreboard config is applied (`Game._applyScoreboardMatchConfig` — where the venue → `field_N` MQTT topic is already derived, #50), if MQTT is **enabled** and **not connected**, connect automatically with the stored settings. **Unawaited** off the config-apply path (broker outage must not delay match load); status label reports the outcome; never auto-connect when MQTT is disabled; never clobber custom referee creds.
-- Interplay with #87 (important): auto-connect fires on match **LOAD** only — it must NOT re-fire after the same match's full-time teardown (loading the NEXT match connects again; that's the desired handover loop).
+Obsolete, see the note at the top. It changed the MQTT defaults and connected MQTT when a deep-link match was loaded.
+- Interplay with #87 (important): auto-connect fired on match **LOAD** only — it must NOT re-fire after the same match's full-time teardown (loading the NEXT match connects again; that's the desired handover loop).
 
 ## Required reading (study before acting)
 - `gh issue view 86`, `gh issue view 87`, `gh issue view 88` (+ referenced PR #42 discussion for the module reconnect learnings).

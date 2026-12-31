@@ -2,7 +2,7 @@
 //
 // parseMmSs is a top-level pure function, so it uses plain test(). The
 // setRemainingTime cases use testWidgets (like the app smoke test): the Game
-// constructor stands up the wakelock/notification/MQTT/bridge services, whose
+// constructor stands up the wakelock/notification/bridge services, whose
 // platform-channel calls reject asynchronously in the headless test VM. The
 // widget test binding tolerates those pending platform replies; a bare test()
 // reports them as "pending async work" and fails after completion.

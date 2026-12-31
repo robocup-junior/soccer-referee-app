@@ -3,7 +3,6 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
-import 'package:mqtt_client/mqtt_client.dart';
 import 'package:rcj_scoreboard/services/error_messages.dart';
 
 void main() {
@@ -33,14 +32,6 @@ void main() {
           'PlatformException(some, very long, ${'x' * 500}, detail)');
       expect(info, 'Connection failed');
       expect(info.contains('x' * 50), isFalse);
-    });
-  });
-
-  group('describeMqttReturnCode', () {
-    test('bad credentials map to the existing string', () {
-      expect(
-          describeMqttReturnCode(MqttConnectReturnCode.badUsernameOrPassword),
-          'Auth failed: Bad username/password');
     });
   });
 }

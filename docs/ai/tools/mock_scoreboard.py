@@ -26,6 +26,7 @@ EXPECTED_TOKEN = os.environ.get("TOKEN", "")
 # In-memory match. version bumps on successful result record.
 MATCH = {
     "match_code": "RR-vs-BB-01",
+    "tournament_name": "Mock Tournament",
     "home_team": {"name": "Red Robots"},
     "away_team": {"name": "Blue Bots"},
     "home_is_left": True,

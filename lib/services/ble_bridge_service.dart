@@ -10,7 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 enum BridgeConnectionState { disconnected, connecting, connected, error }
 
-/// MQTT-over-BLE scoreboard bridge: a per-topic dedup queue drained with
+/// BLE scoreboard bridge: a per-topic dedup queue drained with
 /// write-with-response (the ACK). Fully separate from robot control and never
 /// on its path. Like Module, the OS autoConnect owns reconnection while
 /// [_connectIntent] holds; every await re-checks the intent so a Cancel
