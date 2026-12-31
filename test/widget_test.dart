@@ -27,4 +27,26 @@ void main() {
 
     expect(find.byType(Home), findsOneWidget);
   });
+
+  testWidgets('The first start deletes the MQTT settings of older versions',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({
+      'mqtt_server': 'broker.example',
+      'mqtt_username': 'referee',
+      'mqtt_password': 'secret',
+      'mqtt_topic': 'field-1',
+      'mqtt_port': 8883,
+      'mqtt_enabled': true,
+      'mqtt_secure_connection': true,
+      'penalty_time_example': 45,
+    });
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    await tester.pumpWidget(MyApp(game: Game()));
+    await tester.pump(const Duration(seconds: 1));
+
+    await prefs.reload();
+    expect(prefs.getKeys().where((k) => k.startsWith('mqtt_')), isEmpty);
+    expect(prefs.getInt('penalty_time_example'), 45);
+  });
 }
