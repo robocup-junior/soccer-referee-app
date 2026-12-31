@@ -3,7 +3,8 @@
 // WidgetsBindingObserver and stands up the notification/vibration/wakelock/
 // bridge services — so the app startup path stays covered by `flutter test`.
 
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -72,5 +73,45 @@ void main() {
     await prefs.reload();
     expect(prefs.getKeys().where((k) => k.startsWith('mqtt_')), isEmpty);
     expect(prefs.getInt('penalty_time_example'), 45);
+  });
+
+  testWidgets(
+      'Exit question: Exit on the left closes, Return on the right '
+      'stays', (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.binding.setSurfaceSize(const Size(480, 1024));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var closed = 0;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'SystemNavigator.pop') closed++;
+      return null;
+    });
+    addTearDown(() =>
+        messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    await tester.pumpWidget(MyApp(game: Game()));
+    await tester.pump();
+
+    final exit = find.widgetWithText(ElevatedButton, 'Exit');
+    final back = find.widgetWithText(ElevatedButton, 'Return');
+    Future<void> settle() async {
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+    }
+
+    await tester.binding.handlePopRoute();
+    await settle();
+    expect(tester.getCenter(exit).dx, lessThan(tester.getCenter(back).dx));
+
+    await tester.tap(back);
+    await settle();
+    expect(back, findsNothing);
+    expect(closed, 0);
+
+    await tester.binding.handlePopRoute();
+    await settle();
+    await tester.tap(exit);
+    await settle();
+    expect(closed, 1);
   });
 }

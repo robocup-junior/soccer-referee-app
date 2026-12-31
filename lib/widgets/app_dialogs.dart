@@ -5,7 +5,7 @@ const _white = TextStyle(color: Colors.white);
 
 /// Two-button decision dialog in the app's dark style. Resolves true for the
 /// confirm button, false for cancel, null when dismissed (only possible with
-/// [dismissible]).
+/// [dismissible]). Cancel is on the left unless [confirmFirst].
 Future<bool?> showChoiceDialog(
   BuildContext context, {
   required String title,
@@ -15,8 +15,17 @@ Future<bool?> showChoiceDialog(
   String confirmText = 'OK',
   Color? confirmColor,
   bool dismissible = false,
+  bool confirmFirst = false,
 }) {
   final navigator = Navigator.of(context);
+  final cancel = Expanded(
+    child:
+        _DialogButton(cancelText, AppColors.button, () => navigator.pop(false)),
+  );
+  final confirm = Expanded(
+    child: _DialogButton(confirmText, confirmColor ?? AppColors.button,
+        () => navigator.pop(true)),
+  );
   return showDialog<bool>(
     context: context,
     barrierDismissible: dismissible,
@@ -29,17 +38,9 @@ Future<bool?> showChoiceDialog(
         actions: [
           Row(
             children: [
-              Expanded(
-                child: _DialogButton(
-                    cancelText, AppColors.button, () => navigator.pop(false)),
-              ),
+              confirmFirst ? confirm : cancel,
               const SizedBox(width: 16),
-              Expanded(
-                child: _DialogButton(
-                    confirmText,
-                    confirmColor ?? AppColors.button,
-                    () => navigator.pop(true)),
-              ),
+              confirmFirst ? cancel : confirm,
             ],
           ),
         ],
