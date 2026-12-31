@@ -99,6 +99,16 @@ void main() {
     expect(h.controller.pendingCount, 0);
   });
 
+  test('after kick-off a new search is refused even while scanning is possible',
+      () async {
+    final h = _Harness();
+    h.controller.stopForMatch();
+    h.controller.enroll(5, 'AA:BB:CC:DD:EE:FF');
+    await _settle();
+    expect(h.gaveUp, [5]);
+    expect(h.scannedBatches, isEmpty);
+  });
+
   test(
       'stopForMatch with nothing pending and no loop running fires NO global '
       'stopScan (it could only kill a foreign manual scan)', () async {
@@ -139,6 +149,20 @@ void main() {
     h.pendingScan = null;
     await _settle();
     expect(h.resolved, [(7, '11:22:33:44:55:66', 'uuid-2')]);
+  });
+
+  test('re-enrolling a module replaces its MAC (latest wins)', () async {
+    final h = _Harness();
+    h.pendingScan = Completer();
+    h.controller.enroll(8, 'AA:BB:CC:DD:EE:FF');
+    await _settle();
+    h.controller.enroll(8, '11:22:33:44:55:66');
+    h.pendingScan!.complete({
+      'AA:BB:CC:DD:EE:FF': 'uuid-old',
+      '11:22:33:44:55:66': 'uuid-new',
+    });
+    await _settle();
+    expect(h.resolved, [(8, '11:22:33:44:55:66', 'uuid-new')]);
   });
 
   test('reset re-arms after stopForMatch (next match scans again)', () async {

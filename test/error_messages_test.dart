@@ -1,4 +1,5 @@
 // test/error_messages_test.dart
+import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
@@ -18,6 +19,10 @@ void main() {
       final info =
           describeError(const HttpStatusException(404, url: 'http://x'));
       expect(info, 'Server returned 404');
+    });
+
+    test('a timeout is named as such', () {
+      expect(describeError(TimeoutException('slow')), 'Connection timed out');
     });
 
     test('unknown error falls back to a short, fixed message (no raw dump)',
