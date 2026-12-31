@@ -32,6 +32,15 @@ void main() {
     expect(find.widgetWithText(TextButton, 'Turn on'), findsOneWidget);
   });
 
+  testWidgets('a denied permission points to the settings, without "Turn on"',
+      (tester) async {
+    await tester.pumpWidget(wrap(BluetoothBanner(
+        state: BluetoothAdapterState.unauthorized, onTurnOn: () {})));
+    expect(find.text('Bluetooth permission denied'), findsOneWidget);
+    expect(find.text('Allow Bluetooth in app settings'), findsOneWidget);
+    expect(find.widgetWithText(TextButton, 'Turn on'), findsNothing);
+  });
+
   testWidgets('off with no onTurnOn (iOS) shows the message but no action',
       (tester) async {
     // On iOS the caller passes a null onTurnOn because turnOn() can't work

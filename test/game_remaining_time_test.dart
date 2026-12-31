@@ -21,6 +21,22 @@ void main() {
       expect(parseMmSs('0:30'), 30);
     });
 
+    test('parses plain seconds', () {
+      expect(parseMmSs('123'), 123);
+    });
+
+    test('rejects more than 59 seconds after the colon', () {
+      expect(parseMmSs('5:59'), 359);
+      expect(parseMmSs('5:60'), isNull);
+      expect(parseMmSs('5:99'), isNull);
+    });
+
+    test('rejects negative times', () {
+      expect(parseMmSs('-1:00'), isNull);
+      expect(parseMmSs('1:-30'), isNull);
+      expect(parseMmSs('-30'), isNull);
+    });
+
     test('rejects malformed input', () {
       expect(parseMmSs(''), isNull);
       expect(parseMmSs('   '), isNull);
@@ -52,6 +68,15 @@ void main() {
       expect(game.remainingTime, 1);
       game.setRemainingTime(-10);
       expect(game.remainingTime, 1);
+    });
+
+    testWidgets('listeners see the corrected time', (tester) async {
+      final game = makeGame();
+      await tester.pump();
+      int? shown;
+      game.addListener(() => shown = game.remainingTime);
+      game.setRemainingTime(42);
+      expect(shown, 42);
     });
 
     testWidgets('clamps above periodTime to periodTime', (tester) async {
