@@ -257,6 +257,7 @@ class _SettingInputFieldState extends State<SettingInputField> {
   // instance per rebuild would collapse the field to the newest keystroke.
   late final List<TextInputFormatter>? _formatters = widget.inputFormatters;
   final FocusNode _focusNode = FocusNode();
+  final Set<String> _typedSinceUpdate = {};
 
   @override
   void initState() {
@@ -267,12 +268,21 @@ class _SettingInputFieldState extends State<SettingInputField> {
   @override
   void didUpdateWidget(covariant SettingInputField old) {
     super.didUpdateWidget(old);
-    // Compare with the field's own text so a rebuild while typing (the value
-    // was just written back by onChanged) never resets the cursor.
+    // Some settings refuse '' and keep the last character. An emptied field
+    // must not take it back. Focus can't tell: a QR scan fills the field while
+    // it still has focus.
     if (widget.initialValue != old.initialValue &&
-        widget.initialValue != _controller.text) {
+        widget.initialValue != _controller.text &&
+        !(_controller.text.isEmpty &&
+            _typedSinceUpdate.contains(widget.initialValue))) {
       _controller.text = widget.initialValue;
     }
+    _typedSinceUpdate.clear();
+  }
+
+  void _onChanged(String text) {
+    _typedSinceUpdate.add(text);
+    widget.onChanged(text);
   }
 
   @override
@@ -289,7 +299,7 @@ class _SettingInputFieldState extends State<SettingInputField> {
         trailing: TextField(
           controller: _controller,
           focusNode: _focusNode,
-          onChanged: widget.onChanged,
+          onChanged: _onChanged,
           obscureText: widget.isPassword && !_focusNode.hasFocus,
           inputFormatters: _formatters,
           maxLength: widget.maxLength,
