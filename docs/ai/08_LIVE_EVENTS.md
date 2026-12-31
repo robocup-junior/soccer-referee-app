@@ -102,7 +102,7 @@ An unknown `type` or `stage` is a `bad_event`. New ones need a higher `live_even
 
 A run is one playing of the match on one phone. It is created with its first event. REPEAT, loading the match again and starting no-show penalty goals begin a new run. Closing the app and choosing "Resume" continues the same run and `seq`. What the clock did meanwhile (half-time, penalties that ended, no-show goals) is sent with the time at which it happened.
 
-The app sends runs in the order in which they were created, and all waiting events of an older run before the first event of a newer one. The server treats the run it saw first most recently as the current one.
+The app sends runs in the order in which they were created, and all waiting events of an older run before the first event of a newer one. The server treats the run that began last as the current one.
 
 ### Continuing on another phone
 
@@ -153,7 +153,7 @@ During the match the app shows a small notice that blocks nothing. The app does 
 {"type": "ack", "ok": true, "server_time": "...", "results": [{"id": "<event id>", "status": "accepted"}]}
 ```
 
-`status` is `accepted`, `duplicate` or `rejected`. `rejected` has a `reason`: `bad_signature`, `bad_event`, `wrong_match` or `id_reused`. All three are final. The app deletes accepted and duplicate events, keeps rejected ones and shows them. An event missing from `results` is sent again.
+`status` is `accepted`, `duplicate` or `rejected`. `rejected` has a `reason`: `bad_signature`, `bad_event`, `wrong_match`, `id_reused` or `match_full` (a match keeps at most 1000 events). All of them are final. The app deletes accepted and duplicate events, keeps rejected ones and shows them. An event missing from `results` is sent again.
 
 Errors are `{"ok": false, "reason": "..."}` with the HTTP status. On the socket the message also has `"type": "error"`, and the server closes the socket after it.
 
