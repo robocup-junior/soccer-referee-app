@@ -47,7 +47,7 @@ class MatchDataService {
   final ValueNotifier<String> stateNotifier = ValueNotifier('');
   SharedPreferences? _prefs;
   String _url = _defaultUrl;
-  String _matchId = '';
+  String matchId = '';
 
   Future<void> _loadPreferences() async {
     final prefs = _prefs = await SharedPreferences.getInstance();
@@ -61,12 +61,12 @@ class MatchDataService {
     _prefs?.setString('matches_url', url);
   }
 
-  String get matchId => _matchId;
-  set matchId(String id) {
-    if (id.isNotEmpty) _matchId = id;
-  }
-
   Future<Match?> loadMatch() async {
+    final id = matchId;
+    if (id.isEmpty) {
+      stateNotifier.value = 'Enter a match ID';
+      return null;
+    }
     stateNotifier.value = 'Loading matches...';
     try {
       final response = await http.get(Uri.parse(_url));
@@ -77,10 +77,10 @@ class MatchDataService {
           as Map<String, dynamic>)['matches'] as List;
       final match = list
           .map((m) => Match.fromJson(m as Map<String, dynamic>))
-          .where((m) => m.id == _matchId)
+          .where((m) => m.id == id)
           .firstOrNull;
       stateNotifier.value =
-          match == null ? 'Match not found' : 'Match ID $_matchId loaded';
+          match == null ? 'Match not found' : 'Match ID $id loaded';
       return match;
     } catch (e) {
       stateNotifier.value = describeError(e).message;

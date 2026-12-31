@@ -78,6 +78,7 @@ class _HomeState extends State<Home> {
       cancelText: 'Return',
       confirmText: 'Exit',
       confirmColor: Colors.red[500],
+      confirmFirst: true,
       dismissible: true,
     );
     if (exit == true) SystemNavigator.pop();
