@@ -77,6 +77,13 @@ void main() {
     await tick();
     expect(text(), 'https://example.org');
 
+    // Also when it is a value the referee has just typed past.
+    await tester.enterText(field, 'http://a');
+    await tester.enterText(field, 'http://ab');
+    game.matchDataService.matchesUrl = 'http://a';
+    await tick();
+    expect(text(), 'http://a');
+
     game.stopTimer();
     await tester.pumpWidget(const SizedBox());
     game.dispose();
