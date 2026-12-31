@@ -33,6 +33,7 @@ final class FakeRadio extends FlutterBluePlusPlatform {
     taken.clear();
     _up.clear();
     _away.clear();
+    _wanted.clear();
     _waiting.clear();
     _discovering.clear();
   }
@@ -55,6 +56,10 @@ final class FakeRadio extends FlutterBluePlusPlatform {
 
   final _up = <String>{};
   final _away = <String>{};
+
+  /// Devices the app wants connected. The library reconnects outside the test's
+  /// clock, so such a connect can come due after a disconnect has ended it.
+  final _wanted = <String>{};
   final _waiting = <String, List<List<int>>>{};
   final _discovering = <String>{};
   final _connection = StreamController<BmConnectionStateResponse>.broadcast();
@@ -138,14 +143,18 @@ final class FakeRadio extends FlutterBluePlusPlatform {
   @override
   Future<bool> connect(BmConnectRequest r) async {
     final id = r.remoteId.str;
+    _wanted.add(id);
     Timer(const Duration(milliseconds: 40), () {
-      if (!_away.contains(id) && !_up.contains(id)) _setUp(id, true);
+      if (_wanted.contains(id) && !_away.contains(id) && !_up.contains(id)) {
+        _setUp(id, true);
+      }
     });
     return true;
   }
 
   @override
   Future<bool> disconnect(BmDisconnectRequest r) async {
+    _wanted.remove(r.remoteId.str);
     if (!_up.contains(r.remoteId.str)) return false;
     final id = r.remoteId.str;
     Timer(Duration(milliseconds: slowToLeave.remove(id) ? 5000 : 5),
