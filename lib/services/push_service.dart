@@ -55,7 +55,14 @@ class PushConfig {
       };
 }
 
-typedef PushMessage = ({String? title, String? body, String? path});
+/// A message as it arrived. [encrypted] holds its real text; the rest is what
+/// Google and Apple may read.
+typedef PushMessage = ({
+  String? title,
+  String? body,
+  String? path,
+  String? encrypted
+});
 
 /// Firebase Cloud Messaging. Nothing of Firebase runs before [start], so a
 /// phone without notifications never contacts it.
@@ -93,7 +100,7 @@ class PushService {
       _subscriptions.addAll([
         // ignore: deprecated_member_use
         messaging.onTokenRefresh.listen(onToken),
-        FirebaseMessaging.onMessage.listen((m) => onMessage(_message(m))),
+        FirebaseMessaging.onMessage.listen((m) => onMessage(messageOf(m))),
         FirebaseMessaging.onMessageOpenedApp
             .listen((m) => _open(m, onOpenPath)),
       ]);
@@ -107,17 +114,20 @@ class PushService {
     return messaging.getToken();
   }
 
-  static PushMessage _message(RemoteMessage m) => (
+  static PushMessage messageOf(RemoteMessage m) => (
         title: m.notification?.title,
         body: m.notification?.body,
-        path: _path(m),
+        path: _data(m, 'path'),
+        encrypted: _data(m, 'encrypted'),
       );
 
+  // On an iPhone the NotificationService extension has put the decrypted path
+  // in the place of the neutral one.
   static void _open(RemoteMessage m, ValueChanged<String> onOpenPath) =>
-      onOpenPath(_path(m) ?? '/app/');
+      onOpenPath(_data(m, 'path') ?? '/app/');
 
-  static String? _path(RemoteMessage m) => switch (m.data['path']) {
-        final String path when path.isNotEmpty => path,
+  static String? _data(RemoteMessage m, String key) => switch (m.data[key]) {
+        final String text when text.isNotEmpty => text,
         _ => null,
       };
 

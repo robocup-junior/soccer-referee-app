@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:firebase_messaging/firebase_messaging.dart'
+    show RemoteMessage, RemoteNotification;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -14,6 +16,21 @@ import 'package:rcj_scoreboard/services/notification_service.dart';
 import 'package:rcj_scoreboard/services/push_service.dart';
 import 'package:rcj_scoreboard/services/referee_link.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'push_keys.dart';
+
+/// Decrypting takes real time in another isolate.
+Future<void> _until(bool Function() done) async {
+  for (var i = 0; i < 500 && !done(); i++) {
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+  }
+}
+
+class _NoStorage extends Fake implements FlutterSecureStorage {
+  @override
+  Object? noSuchMethod(Invocation invocation) =>
+      throw PlatformException(code: 'no storage');
+}
 
 class _FakePush extends PushService {
   int stops = 0;
@@ -190,10 +207,65 @@ void main() {
       final patch = requests.firstWhere((r) => r.method == 'PATCH');
       expect(patch.url.path, '/api/v1/app/device/');
       expect(patch.headers['Authorization'], 'Bearer token-1');
-      expect(jsonDecode(patch.body), {'push_token': 'fcm-p'});
+      final body = jsonDecode(patch.body) as Map<String, Object?>;
+      expect(body['push_token'], 'fcm-p');
+      final sent = body['encryption'] as Map<String, Object?>;
+      final key = base64Url.decode(base64Url.normalize('${sent['key']}'));
+      expect((key.length, key.first), (65, 4));
+      expect(base64Url.decode(base64Url.normalize('${sent['secret']}')),
+          hasLength(16));
+      expect('${sent['key']}${sent['secret']}', isNot(contains('=')));
+
+      // A new push address keeps the keys: messages on their way stay readable.
+      requests.clear();
+      push.renew('fcm-new');
+      await _until(() => requests.isNotEmpty);
+      expect(jsonDecode(requests.single.body),
+          {'push_token': 'fcm-new', 'encryption': sent});
       final again = await account();
       expect(again.notificationsOn, isTrue);
       expect(again.hasPush, isTrue);
+    });
+
+    test('without secure storage the push address goes out alone', () async {
+      final a = AccountService(
+          push: push,
+          storage: _NoStorage(),
+          client: MockClient((r) async {
+            requests.add(r);
+            return http.Response('', 204);
+          }));
+      await a.sessionSeen(_session('u1'));
+      await a.turnOn(_session('u1'), 'token-1');
+      final patch = requests.firstWhere((r) => r.method == 'PATCH');
+      expect(jsonDecode(patch.body), {'push_token': 'fcm-p'});
+      expect(a.pushFailed, isFalse);
+    });
+
+    test('turning off deletes the keys and the next person gets others',
+        () async {
+      const storage = FlutterSecureStorage();
+      Object? sent() => jsonDecode(
+          requests.lastWhere((r) => r.method == 'PATCH').body)['encryption'];
+      final a = await turnedOn();
+      final first = sent();
+      expect(await storage.read(key: 'account_push_keys'), isNotNull);
+      await a.turnOff();
+      expect(await storage.readAll(), isNot(contains('account_push_keys')));
+      await a.turnOn(_session('u2'), 'token-2');
+      expect(sent(), isNot(first));
+    });
+
+    test('keys still being made when it is turned off do not stay', () async {
+      final a = await account();
+      await a.sessionSeen(_session('u1'));
+      final on = a.turnOn(_session('u1'), 'token-1');
+      await pumpEventQueue();
+      await a.turnOff();
+      await on;
+      expect(await const FlutterSecureStorage().readAll(),
+          isNot(contains('account_push_keys')));
+      expect(requests.where((r) => r.method == 'PATCH'), isEmpty);
     });
 
     test('a push address the scoreboard refused is offered again', () async {
@@ -335,13 +407,21 @@ void main() {
         push: push, client: MockClient((_) async => http.Response('', 204)));
     await account.sessionSeen(_session('u1'));
     await account.turnOn(_session('u1'), 'token');
-    const message = (title: 'Moved', body: 'Field 2', path: '/app/');
+    await storeTestKeys();
+    final message = (
+      title: 'News from the scoreboard',
+      body: 'Open the app to read it.',
+      path: '/app/',
+      encrypted: serverMessage,
+    );
     push.arrive(message);
     await pumpEventQueue();
     expect(shown, isEmpty);
     account.matchRunning = true;
     push.arrive(message);
-    await pumpEventQueue();
+    await _until(() => shown.isNotEmpty);
+    expect((shown.single['title'], shown.single['payload']),
+        (serverText.title, serverText.path));
     final ios = shown.single['platformSpecifics'] as Map;
     expect((ios['presentList'], ios['presentBanner'], ios['presentSound']),
         (true, false, false));
@@ -402,6 +482,95 @@ void main() {
       ]);
       active = [];
       debugDefaultTargetPlatformOverride = null;
+    });
+
+    List<(Object?, Object?, Object?)> shown() => [
+          for (final c in calls)
+            if (c.method == 'show')
+              if (c.arguments case final Map<Object?, Object?> show)
+                (show['title'], show['body'], show['payload'])
+        ];
+    final real = (serverText.title, serverText.body, serverText.path);
+    const neutral =
+        ('News from the scoreboard', 'Open the app to read it.', '/app/');
+
+    test('an open app shows the decrypted message, quietly in a match',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({});
+      final push = _FakePush();
+      final account = AccountService(
+          push: push, client: MockClient((_) async => http.Response('', 204)));
+      await account.sessionSeen(_session('u1'));
+      await account.turnOn(_session('u1'), 'token');
+      await storeTestKeys();
+      PushMessage message(String encrypted) =>
+          (title: null, body: null, path: '/app/', encrypted: encrypted);
+      push.arrive(message(serverMessage));
+      await _until(() => shown().isNotEmpty);
+      account.matchRunning = true;
+      push.arrive(message('broken'));
+      await _until(() => shown().length > 1);
+      expect(shown(), [real, neutral]);
+      expect([
+        for (final c in calls)
+          if (c.method == 'show')
+            ((c.arguments as Map)['platformSpecifics'] as Map)['silent']
+      ], [
+        false,
+        true
+      ]);
+      debugDefaultTargetPlatformOverride = null;
+    });
+
+    group('without the app', () {
+      Future<void> receive(Map<String, String> data) =>
+          receiveInBackground(RemoteMessage(data: {'path': '/app/', ...data}));
+
+      setUp(() async {
+        SharedPreferences.setMockInitialValues({});
+        FlutterSecureStorage.setMockInitialValues({
+          'account_device': jsonEncode({
+            'server': 'https://test.example.org',
+            'user_key': 'u1',
+            'token': 'token'
+          }),
+        });
+        await storeTestKeys();
+      });
+
+      test('a message is decrypted, each in its own notification', () async {
+        await receive({'encrypted': serverMessage});
+        await receive({'encrypted': serverMessage});
+        expect(shown(), [real, real]);
+        expect(ids('show').toSet(), hasLength(2));
+        debugDefaultTargetPlatformOverride = null;
+      });
+
+      test('one that cannot be decrypted still says that there is news',
+          () async {
+        await const FlutterSecureStorage().delete(key: 'account_push_keys');
+        await receive({'encrypted': serverMessage});
+        expect(shown(), [neutral]);
+        debugDefaultTargetPlatformOverride = null;
+      });
+
+      test('one the system has shown is not shown twice', () async {
+        await receiveInBackground(const RemoteMessage(
+            notification: RemoteNotification(
+                title: 'News from the scoreboard',
+                body: 'Open the app to read it.'),
+            data: {'path': '/app/'}));
+        expect(shown(), isEmpty);
+        debugDefaultTargetPlatformOverride = null;
+      });
+
+      test('one that comes after turning off is not shown', () async {
+        await const FlutterSecureStorage().delete(key: 'account_device');
+        await receive({'encrypted': serverMessage});
+        expect(shown(), isEmpty);
+        debugDefaultTargetPlatformOverride = null;
+      });
     });
 
     test('the item on show is updated and the others are planned', () async {

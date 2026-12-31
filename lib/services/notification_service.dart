@@ -19,7 +19,6 @@ class NotificationService {
   static bool _isNextItem(int id) => id >= _nextItemBase && id < _messageBase;
   static const _messageBase = 60000;
   static bool _isMessage(int id) => id >= _messageBase;
-  static int _messages = 0;
 
   /// Called with the scoreboard path of a tapped notification.
   static ValueChanged<String>? onOpenPath;
@@ -116,8 +115,8 @@ class NotificationService {
     }
   }
 
-  /// A scoreboard message that arrived while the app was open. [quietly]
-  /// keeps it from covering the match controls.
+  /// A scoreboard message. [quietly] keeps it from covering the match
+  /// controls.
   static Future<void> showMessage(
           {required String title,
           required String body,
@@ -126,7 +125,9 @@ class NotificationService {
       _guard('showMessage', () async {
         await initialize();
         await _plugin.show(
-          _messageBase + _messages++ % 1000,
+          // By time and not counted: Android also runs this without the app,
+          // where a counter would start again and replace an earlier message.
+          _messageBase + DateTime.now().microsecondsSinceEpoch % 2000000000,
           title,
           body,
           NotificationDetails(

@@ -9,6 +9,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:rcj_scoreboard/models/calendar_item.dart';
 import 'package:rcj_scoreboard/services/notification_service.dart';
+import 'package:rcj_scoreboard/services/push_crypto.dart';
 import 'package:rcj_scoreboard/services/push_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -53,6 +54,7 @@ class AccountService extends ChangeNotifier with WidgetsBindingObserver {
                   accessibility:
                       KeychainAccessibility.first_unlock_this_device),
             ),
+        _crypto = PushCrypto(storage: storage),
         _push = push ?? PushService();
 
   static final officialServer =
@@ -69,10 +71,12 @@ class AccountService extends ChangeNotifier with WidgetsBindingObserver {
 
   final http.Client _client;
   final FlutterSecureStorage _storage;
+  final PushCrypto _crypto;
   final PushService _push;
 
   Uri _server = officialServer;
   _Device? _device;
+  bool _loadFailed = false;
   PushConfig? _pushConfig;
   Set<String> _askedUsers = {};
   bool _pushWorks = false;
@@ -116,7 +120,8 @@ class AccountService extends ChangeNotifier with WidgetsBindingObserver {
       _device = _parseDevice(_decode(await _storage.read(key: _deviceKey)));
       _notify();
     } catch (e) {
-      debugPrint('Account: cannot load ($e)');
+      _loadFailed = true;
+      debugPrint('Account: cannot load (${e.runtimeType})');
     }
   }
 
@@ -263,7 +268,11 @@ class AccountService extends ChangeNotifier with WidgetsBindingObserver {
     _device = null;
     _pushWorks = false;
     _notify();
-    await _quietly('forget', () => _storage.delete(key: _deviceKey));
+    // Both begin at once, so turning on again right after gets new keys.
+    await Future.wait([
+      _quietly('forget keys', _crypto.forget),
+      _quietly('forget', () => _storage.delete(key: _deviceKey)),
+    ]);
     await NotificationService.showNextItems(const []);
     await NotificationService.cancelMessages();
     await _quietly('stop push', _push.stop);
@@ -281,7 +290,7 @@ class AccountService extends ChangeNotifier with WidgetsBindingObserver {
         onToken: (t) => unawaited(_sendPushToken(t)),
         onMessage: _received,
         onOpenPath: _open,
-        onBackground: refreshInBackground,
+        onBackground: receiveInBackground,
       );
       await _push.showWhileOpen(!_matchRunning);
       if (token != null) await _sendPushToken(token);
@@ -290,28 +299,50 @@ class AccountService extends ChangeNotifier with WidgetsBindingObserver {
 
   void _received(PushMessage message) {
     // An iPhone shows messages itself, except while the clock runs.
-    if ((platform == 'android' || _matchRunning) && message.title != null) {
-      unawaited(NotificationService.showMessage(
-        title: message.title!,
-        body: message.body ?? '',
-        path: message.path,
-        quietly: _matchRunning,
-      ));
-    }
+    if (platform == 'android' || _matchRunning) unawaited(_show(message));
     unawaited(refresh());
+  }
+
+  /// Show a message, or that there is one when it cannot be decrypted.
+  Future<void> _show(PushMessage message) async {
+    final encrypted = message.encrypted;
+    if (encrypted == null && message.title == null) return;
+    final text = encrypted == null ? null : await _crypto.decrypt(encrypted);
+    // Turned off meanwhile: the message was for the person signed in before.
+    if (_device == null && !_loadFailed) return;
+    await NotificationService.showMessage(
+      title: text?.title ?? message.title ?? 'News from the scoreboard',
+      body: text?.body ?? message.body ?? 'Open the app to read it.',
+      path: text?.path ?? message.path,
+      quietly: _matchRunning,
+    );
+  }
+
+  /// Android hands over a message without the app. One that is not encrypted
+  /// has been shown by the system already.
+  Future<void> _receivedInBackground(PushMessage message) async {
+    await ready;
+    if (message.encrypted != null) await _show(message);
+    await refreshCalendar();
   }
 
   Future<void> _sendPushToken(String token) => _quietly('push token', () async {
         final device = _device;
         if (device == null) return;
         _pushWorks = false;
+        // Without keys the scoreboard sends only that there is news.
+        final keys = await _crypto.publicKeys();
+        if (_device != device) return;
         final response = await _client
             .patch(_api(device, 'device'),
                 headers: {
                   ..._authorization(device),
                   'Content-Type': 'application/json',
                 },
-                body: jsonEncode({'push_token': token}))
+                body: jsonEncode({
+                  'push_token': token,
+                  if (keys != null) 'encryption': keys,
+                }))
             .timeout(_timeout);
         await _checkToken(device, response);
         if (_device != device) return;
@@ -433,13 +464,12 @@ class AccountService extends ChangeNotifier with WidgetsBindingObserver {
   }
 }
 
-/// Android runs this without the app when a push arrives, so the permanent
-/// notification follows a changed schedule. The system shows the push itself.
+/// Android runs this without the app when a push arrives: it shows the message
+/// and makes the permanent notification follow a changed schedule.
 @pragma('vm:entry-point')
-Future<void> refreshInBackground(RemoteMessage message) async {
+Future<void> receiveInBackground(RemoteMessage message) async {
   DartPluginRegistrant.ensureInitialized();
   final account = AccountService();
-  await account.ready;
-  await account.refreshCalendar();
+  await account._receivedInBackground(PushService.messageOf(message));
   account.dispose();
 }

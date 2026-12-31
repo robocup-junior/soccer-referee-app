@@ -8,5 +8,10 @@
 	<array>
 		<string>applinks:scoreboard.junior.robocup.org</string>
 	</array>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)com.robocup.rcjScoreboard</string>
+		<string>$(AppIdentifierPrefix)com.robocup.rcjScoreboard.push</string>
+	</array>
 </dict>
 </plist>
