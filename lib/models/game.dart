@@ -613,7 +613,7 @@ class Game with ChangeNotifier, WidgetsBindingObserver {
       return;
     }
     if (state != AppLifecycleState.resumed) return;
-    NotificationService.cancelAll();
+    NotificationService.cancelTimerAlerts();
     _catchUpClock();
   }
 

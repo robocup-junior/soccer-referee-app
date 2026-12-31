@@ -6,6 +6,7 @@ import 'package:rcj_scoreboard/services/notification_service.dart';
 import 'package:rcj_scoreboard/services/vibration_service.dart';
 import 'package:rcj_scoreboard/utils/ble_address.dart';
 import 'package:rcj_scoreboard/utils/colors.dart';
+import 'package:rcj_scoreboard/widgets/account_settings.dart';
 import 'package:rcj_scoreboard/widgets/app_dialogs.dart';
 import 'package:rcj_scoreboard/widgets/module_presets_section.dart';
 import 'package:rcj_scoreboard/widgets/settings_widgets.dart';
@@ -79,6 +80,7 @@ class SettingsScreen extends StatelessWidget {
                 children: [
                   _matchDataSection(),
                   _scoreboardSection(context),
+                  const AccountSettingsSection(),
                   _currentGameSection(context),
                   _bridgeSection(context),
                   SettingsSection(

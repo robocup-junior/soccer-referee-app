@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:rcj_scoreboard/models/game.dart';
 import 'package:rcj_scoreboard/screens/home.dart';
+import 'package:rcj_scoreboard/services/account_service.dart';
 import 'package:rcj_scoreboard/services/notification_service.dart';
 
 void main() {
@@ -26,6 +27,7 @@ class MyApp extends StatelessWidget {
           ChangeNotifierProvider.value(value: game.bleBridgeService),
           ChangeNotifierProvider.value(value: game.bleAdapterMonitor),
           ChangeNotifierProvider.value(value: game.liveEvents),
+          ChangeNotifierProvider(create: (_) => _account(), lazy: false),
           for (final team in game.teams)
             ChangeNotifierProvider.value(value: team),
           for (final module in game.modules)
@@ -43,4 +45,11 @@ class MyApp extends StatelessWidget {
           home: const Home(),
         ),
       );
+
+  AccountService _account() {
+    final account = AccountService();
+    game.addListener(() => account.matchRunning = game.isTimeRunning);
+    unawaited(account.start());
+    return account;
+  }
 }
